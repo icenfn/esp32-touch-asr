@@ -228,7 +228,7 @@ void refresh_status_bar() {
     lv_obj_set_width(battery_fill, clamped * 46 / 100);
     lv_obj_set_style_bg_color(battery_fill,
                               lv_color_hex(pct >= 0 && pct < 20 ? kDanger : kAccent), 0);
-    char text[8];
+    char text[16];
     if (pct < 0) {
         std::snprintf(text, sizeof(text), "--");
     } else {
@@ -1086,7 +1086,7 @@ void build_settings_page() {
     if (settings.s.vibration_enabled) lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_set_style_bg_color(sw, lv_color_hex(kOutline), LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(sw, lv_color_hex(kAccent), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(kAccent), LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(sw, lv_color_hex(kWhite), LV_PART_KNOB);
     lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, LV_PART_KNOB);
     lv_obj_set_style_border_width(sw, 0, LV_PART_INDICATOR);

@@ -52,7 +52,7 @@ bool SettingsStore::init() {
     return ok;
 }
 
-bool SettingsStore::save() const {
+bool SettingsStore::save() {
     sanitize();
     nvs_handle_t h = 0;
     if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {

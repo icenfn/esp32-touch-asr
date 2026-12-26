@@ -16,7 +16,7 @@ struct Settings {
 class SettingsStore {
 public:
     bool init();
-    bool save() const;
+    bool save();
     void sanitize();
     Settings s;
 };

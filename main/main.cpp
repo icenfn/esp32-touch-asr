@@ -10,11 +10,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+using namespace app;
+
 extern "C" void app_main() {
     static const char *TAG = "app";
     settings.init();
     board::init();
-    if (!bsp_display_start()) {
+    if (bsp_display_start() == nullptr) {
         ESP_LOGE(TAG, "display initialization failed");
         return;
     }
