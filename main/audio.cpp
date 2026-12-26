@@ -25,21 +25,10 @@ constexpr size_t kReserveForAsrBytes = 768 * 1024;
 constexpr size_t kBytesPerSecond = kAudioSampleRate * sizeof(int16_t);
 constexpr uint32_t kMaxRecordSeconds = 30;
 constexpr size_t kFramesPerRead = 320;  // 20 ms at 16 kHz
-}  // namespace
-
-struct Command {
-    enum class Op { StartRecord, StopRecord, Play, StopPlayback };
-    Op op;
-    uint32_t limit_s = 0;
-    std::shared_ptr<Recording> rec;
-};
-
-namespace {
 
 class Engine {
 public:
     AudioStatus s;
-    int volume = 70;
 
     std::shared_ptr<Recording> rec;
     size_t write_pos = 0;
@@ -74,14 +63,6 @@ public:
     }
 
     void start_record(uint32_t limit_s) {
-        if (!s.ready) {
-            message("音频尚未就绪");
-            return;
-        }
-        if (s.state != AudioState::Idle) {
-            message("请先停止当前音频");
-            return;
-        }
         limit_s = std::clamp<uint32_t>(limit_s, 1, kMaxRecordSeconds);
         const size_t cap = static_cast<size_t>(limit_s) * kAudioSampleRate;
         auto *pcm = static_cast<int16_t *>(
@@ -107,11 +88,9 @@ public:
             return;
         }
 
-        auto r = std::make_shared<Recording>();
-        r->pcm = pcm;
-        r->capacity = cap;
-        r->samples = 0;
-        rec = r;
+        rec = std::make_shared<Recording>();
+        rec->pcm = pcm;
+        rec->capacity = cap;
         write_pos = 0;
         s.state = AudioState::Recording;
         s.recorded_ms = 0;
@@ -162,20 +141,11 @@ public:
         if (write_pos >= r.capacity) finish_record();
     }
 
-    void start_play(const std::shared_ptr<Recording> &r) {
-        if (!s.ready) {
-            message("音频尚未就绪");
-            return;
-        }
+    void start_play(const std::shared_ptr<Recording> &r, int volume) {
         if (!r || !r->pcm || r->samples == 0 || r->sample_rate == 0) {
             message("没有可回放的录音");
             return;
         }
-        if (s.state == AudioState::Recording) {
-            message("正在录音，无法回放");
-            return;
-        }
-        if (s.state == AudioState::Playing) finish_play(false);
         if (!acquire_session(BSP_EXTRA_AUDIO_OWNER_PLAYBACK)) {
             message("音频通道忙，请稍后再试");
             return;
@@ -235,29 +205,29 @@ public:
 
 }  // namespace
 
-bool Audio::send(Command *cmd) {
-    if (!cmd) return false;
-    if (!queue_ || xQueueSend(queue_, &cmd, 0) != pdTRUE) {
-        delete cmd;
-        return false;
-    }
+bool Audio::start(Request request) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!start_signal_ || !status_.ready || status_.state != AudioState::Idle) return false;
+    // Reserve the codec before waking the worker. A release or back tap during
+    // codec setup can cancel this request without queuing another operation.
+    status_.state = request.playback ? AudioState::Playing : AudioState::Recording;
+    status_.position_ms = status_.recorded_ms = 0;
+    status_.total_ms = request.playback ? request.playback->duration_ms() : 0;
+    pending_ = std::move(request);
+    stop_requested_.store(false);
+    xSemaphoreGive(start_signal_);
     return true;
 }
 
-bool Audio::init(int volume) {
-    requested_volume_.store(std::clamp(volume, 0, 100));
-    queue_ = xQueueCreate(8, sizeof(Command *));
-    if (!queue_) return false;
+bool Audio::init() {
+    start_signal_ = xSemaphoreCreateBinary();
+    if (!start_signal_) return false;
     if (xTaskCreatePinnedToCore(run, "audio", 6144, this, 5, nullptr, 0) != pdPASS) {
-        vQueueDelete(queue_);
-        queue_ = nullptr;
+        vSemaphoreDelete(start_signal_);
+        start_signal_ = nullptr;
         return false;
     }
     return true;
-}
-
-void Audio::set_volume(int volume) {
-    requested_volume_.store(std::clamp(volume, 0, 100));
 }
 
 uint32_t Audio::record_limit_seconds() const {
@@ -269,29 +239,11 @@ uint32_t Audio::record_limit_seconds() const {
 }
 
 bool Audio::start_record(uint32_t limit_s) {
-    auto *c = new Command();
-    c->op = Command::Op::StartRecord;
-    c->limit_s = limit_s;
-    return send(c);
+    return limit_s && start({limit_s, {}, 0});
 }
 
-bool Audio::stop_record() {
-    auto *c = new Command();
-    c->op = Command::Op::StopRecord;
-    return send(c);
-}
-
-bool Audio::play(std::shared_ptr<Recording> rec) {
-    auto *c = new Command();
-    c->op = Command::Op::Play;
-    c->rec = std::move(rec);
-    return send(c);
-}
-
-bool Audio::stop_playback() {
-    auto *c = new Command();
-    c->op = Command::Op::StopPlayback;
-    return send(c);
+bool Audio::play(std::shared_ptr<Recording> rec, int volume) {
+    return rec && start({0, std::move(rec), std::clamp(volume, 0, 100)});
 }
 
 AudioStatus Audio::status() {
@@ -313,7 +265,6 @@ void Audio::publish(const AudioStatus &s, std::shared_ptr<Recording> finished) {
 void Audio::run(void *arg) {
     auto *self = static_cast<Audio *>(arg);
     Engine e;
-    e.volume = self->requested_volume_.load();
     e.s.ready = bsp_extra_codec_init() == ESP_OK;
     if (!e.s.ready) {
         ESP_LOGE(TAG, "codec init failed");
@@ -324,36 +275,26 @@ void Audio::run(void *arg) {
 
     self->publish(e.s);
     while (true) {
-        Command *cmd = nullptr;
-        const TickType_t wait = e.s.state == AudioState::Idle ? portMAX_DELAY : 0;
-        if (xQueueReceive(self->queue_, &cmd, wait) == pdTRUE && cmd) {
-            if (cmd->op == Command::Op::Play) e.volume = self->requested_volume_.load();
-            switch (cmd->op) {
-                case Command::Op::StartRecord:
-                    e.start_record(cmd->limit_s);
-                    break;
-                case Command::Op::StopRecord:
-                    if (e.s.state == AudioState::Recording) e.finish_record();
-                    break;
-                case Command::Op::Play:
-                    e.start_play(cmd->rec);
-                    break;
-                case Command::Op::StopPlayback:
-                    if (e.s.state == AudioState::Playing) e.finish_play(false);
-                    break;
+        if (e.s.state == AudioState::Idle) {
+            if (xSemaphoreTake(self->start_signal_, portMAX_DELAY) != pdTRUE) continue;
+            Request request;
+            {
+                std::lock_guard<std::mutex> lock(self->mutex_);
+                request = std::move(self->pending_);
             }
-            delete cmd;
-        }
-
-        const int requested = self->requested_volume_.load();
-        if (requested != e.volume) {
-            e.volume = requested;
-            if (e.s.state == AudioState::Playing) {
-                (void)bsp_extra_codec_volume_set(e.volume, nullptr);
+            if (request.playback) {
+                if (!self->stop_requested_.load()) e.start_play(request.playback, request.volume);
+            } else if (self->stop_requested_.load()) {
+                e.message("录音太短，请长按并说话");
+            } else {
+                e.start_record(request.limit_s);
             }
         }
 
-        if (e.s.state == AudioState::Recording) {
+        if (self->stop_requested_.load()) {
+            if (e.s.state == AudioState::Recording) e.finish_record();
+            else if (e.s.state == AudioState::Playing) e.finish_play(false);
+        } else if (e.s.state == AudioState::Recording) {
             e.record_step();
         } else if (e.s.state == AudioState::Playing) {
             e.play_step();

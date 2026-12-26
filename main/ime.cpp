@@ -222,7 +222,7 @@ lv_obj_t *matrix(int x, int y, int w, int h) {
     lv_obj_set_style_bg_opa(m, LV_OPA_COVER, LV_PART_ITEMS);
     lv_obj_set_style_bg_color(m, lv_color_hex(0x292E35), LV_PART_ITEMS);
     lv_obj_set_style_text_color(m, lv_color_hex(0xF2F4F8), LV_PART_ITEMS);
-    for (auto state : {LV_STATE_CHECKED, LV_STATE_PRESSED}) {
+    for (unsigned state : {LV_STATE_CHECKED, LV_STATE_PRESSED}) {
         lv_obj_set_style_bg_color(m, lv_color_hex(0xB7C7FF), LV_PART_ITEMS | state);
         lv_obj_set_style_text_color(m, lv_color_hex(0x1D2B4D), LV_PART_ITEMS | state);
     }
@@ -274,6 +274,8 @@ void attach(lv_obj_t *field, size_t max_bytes, int compact_height, Mode initial,
     }, LV_EVENT_ALL, binding);
     if (show) open(binding);
 }
+
+bool composing() { return !code.empty(); }
 
 bool commit() {
     if (code.empty()) return true;

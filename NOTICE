@@ -11,15 +11,14 @@ and LingASR notices. The complete texts of the retained upstream component
 
 ## LingASR Preview core resources
 
-`assets/asr/` (model.bin, frontend.bin, tokens.bin, decoder.bin) and
+LingASR Preview 0.2.0-preview.1 resources in `assets/asr/` and
 `components/lingasr/` core resources are governed by the
 [LingASR Preview License 1.0](assets/asr/LICENSE.md), dated 2026-11-24.
 The license grants free, non-commercial, non-exclusive use for personal
 projects, education and research, and internal company development, evaluation,
-prototyping and technical demos; commercial use and redistribution require
-written authorization and the license's redistribution conditions (full license
-text, version number, third-party statement, clear statement that the core
-resources are not open source and are not sold).
+prototyping and technical demos. The core resources are proprietary and are
+provided free of charge. Redistribution is subject to section 4 of the
+license; commercial use requires written authorization.
 
 The core resources include ESP-NN and ESP-DSP by Espressif Systems
 (Apache-2.0) and WebRTC VAD with its signal-processing dependencies; the
@@ -31,5 +30,7 @@ Generated Noto Sans CJK SC LVGL font subsets are distributed under the SIL
 Open Font License 1.1, not MIT. See [`THIRD_PARTY_FONTS.md`](THIRD_PARTY_FONTS.md)
 and `licenses/NotoSansCJKsc-OFL.txt`.
 
-The offline input method also uses pypinyin 0.55.0 pronunciation data (MIT).
+## Offline input method
+
+The offline input method uses pypinyin 0.55.0 pronunciation data (MIT).
 See `assets/asr/licenses/chinese-dictionary-MIT.txt`.

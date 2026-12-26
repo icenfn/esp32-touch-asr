@@ -30,7 +30,7 @@ struct AsrStatus {
 class Asr {
 public:
     bool init();
-    uint32_t submit(std::shared_ptr<Recording> rec);
+    void submit(std::shared_ptr<Recording> rec);
     void cancel();
     AsrStatus status();
 
@@ -49,7 +49,6 @@ private:
     std::atomic<uint32_t> requested_job_{0};
     std::atomic<uint32_t> current_job_{0};
     std::atomic<uint32_t> job_counter_{0};
-    uint32_t last_handled_id_ = 0;
     lingasr_engine_t *engine_ = nullptr;
     int engine_error_ = 0;
 };

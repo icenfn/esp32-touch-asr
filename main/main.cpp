@@ -23,7 +23,7 @@ extern "C" void app_main() {
     }
     // Audio / ASR failures must not block the UI: both modules report their
     // state through their status structures and the UI shows a notice.
-    if (!audio.init(settings.s.volume)) {
+    if (!audio.init()) {
         ESP_LOGE(TAG, "audio task startup failed");
     }
     if (!asr.init()) {

@@ -90,13 +90,13 @@ bool Asr::cancel_cb(void *userdata) {
     return self->requested_job_.load() != self->current_job_.load();
 }
 
-uint32_t Asr::submit(std::shared_ptr<Recording> rec) {
+void Asr::submit(std::shared_ptr<Recording> rec) {
     if (!sem_) {
         std::lock_guard<std::mutex> lock(mu_);
         st_ = {};
         st_.state = AsrState::Error;
         st_.error = "语音任务启动失败";
-        return 0;
+        return;
     }
     const uint32_t id = job_counter_.fetch_add(1) + 1;
     // Update the pending recording and the requested id under the same lock so
@@ -110,21 +110,13 @@ uint32_t Asr::submit(std::shared_ptr<Recording> rec) {
         st_.job_id = id;
     }
     xSemaphoreGive(sem_);
-    return id;
 }
 
 void Asr::cancel() {
     std::lock_guard<std::mutex> lock(mu_);
     requested_job_.store(0);
     pending_rec_.reset();
-    if (st_.state == AsrState::Working) {
-        st_.state = AsrState::Idle;
-        st_.job_id = 0;
-        st_.text.clear();
-        st_.error.clear();
-        st_.segments_done = 0;
-        st_.segments_total = 0;
-    }
+    st_ = {};
 }
 
 AsrStatus Asr::status() {
@@ -247,19 +239,14 @@ void Asr::run(void *arg) {
     auto *self = static_cast<Asr *>(arg);
     for (;;) {
         if (xSemaphoreTake(self->sem_, portMAX_DELAY) != pdTRUE) continue;
-        for (;;) {
-            uint32_t id = 0;
-            std::shared_ptr<Recording> rec;
-            {
-                std::lock_guard<std::mutex> lock(self->mu_);
-                id = self->requested_job_.load();
-                if (id == 0 || id == self->last_handled_id_) break;
-                rec = std::move(self->pending_rec_);
-            }
-            self->last_handled_id_ = id;
-            if (!rec) break;
-            self->process(id, rec);
+        uint32_t id;
+        std::shared_ptr<Recording> rec;
+        {
+            std::lock_guard<std::mutex> lock(self->mu_);
+            id = self->requested_job_.load();
+            rec = std::move(self->pending_rec_);
         }
+        if (rec) self->process(id, rec);
     }
 }
 

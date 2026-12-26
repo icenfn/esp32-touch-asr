@@ -1,7 +1,7 @@
 #pragma once
 
 #include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
+#include "freertos/semphr.h"
 
 #include <atomic>
 #include <cstddef>
@@ -44,26 +44,30 @@ struct AudioStatus {
 // playback never race on I2S clocks. UI calls are non-blocking.
 class Audio {
 public:
-    bool init(int volume);
-    void set_volume(int volume);
+    bool init();
     uint32_t record_limit_seconds() const;
     bool start_record(uint32_t limit_s);
-    bool stop_record();
-    bool play(std::shared_ptr<Recording> rec);
-    bool stop_playback();
+    bool play(std::shared_ptr<Recording> rec, int volume);
+    void stop() { stop_requested_.store(true); }
     AudioStatus status();
     std::shared_ptr<Recording> take_recording();
 
 private:
-    bool send(struct Command *cmd);
+    struct Request {
+        uint32_t limit_s;
+        std::shared_ptr<Recording> playback;
+        int volume;
+    };
+    bool start(Request request);
     void publish(const AudioStatus &s, std::shared_ptr<Recording> finished = {});
     static void run(void *arg);
 
-    QueueHandle_t queue_ = nullptr;
+    SemaphoreHandle_t start_signal_ = nullptr;
     std::mutex mutex_;
+    Request pending_{};
     AudioStatus status_;
     std::shared_ptr<Recording> finished_;
-    std::atomic<int> requested_volume_{70};
+    std::atomic<bool> stop_requested_{false};
 };
 
 extern Audio audio;

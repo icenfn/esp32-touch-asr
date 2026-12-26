@@ -16,6 +16,7 @@ constexpr size_t kHeader = offsetof(Note, text);
 static_assert(kHeader == 8);
 nvs_handle_t handle = 0;
 Note *notes[kSlots + 1]{};
+bool unavailable[kSlots + 1]{};
 uint32_t revision = 0;
 
 Note *allocate() {
@@ -29,9 +30,13 @@ bool load(int id) {
     esp_err_t err = nvs_get_blob(handle, key, nullptr, &len);
     if (err == ESP_ERR_NVS_NOT_FOUND) return true;
     if (err != ESP_OK || len <= kHeader + 1 || len > kHeader + kMaxBytes + 1) return false;
-    auto *n = notes[id] = allocate();
+    auto *n = allocate();
     if (!n || nvs_get_blob(handle, key, n, &len) != ESP_OK ||
-        std::memchr(n->text, 0, len - kHeader) != n->text + (len - kHeader - 1)) return false;
+        std::memchr(n->text, 0, len - kHeader) != n->text + (len - kHeader - 1)) {
+        heap_caps_free(n);
+        return false;
+    }
+    notes[id] = n;
     revision = std::max(revision, n->revision);
     return true;
 }
@@ -47,32 +52,37 @@ bool init() {
     for (int id = 1; id <= kSlots; ++id) {
         if (load(id)) continue;
         ESP_LOGE("memo", "could not load slot %d", id);
-        for (auto &n : notes) {
-            heap_caps_free(n);
-            n = nullptr;
-        }
-        nvs_close(handle);
-        handle = 0;
-        return false;
+        unavailable[id] = true;  // Never recycle an unreadable slot.
     }
     return true;
 }
 
 bool ready() { return handle != 0; }
 
+bool has_unavailable_notes() {
+    return std::any_of(unavailable + 1, unavailable + kSlots + 1, [](bool v) { return v; });
+}
+
 const Note *get(int id) { return id > 0 && id <= kSlots ? notes[id] : nullptr; }
 
-std::vector<int> search(std::string_view query) {
-    std::vector<int> ids;
+std::vector<Match> search(std::string_view query) {
+    std::vector<Match> hits;
     for (int id = 1; id <= kSlots; ++id) {
         if (!notes[id]) continue;
+        if (query.empty()) {
+            hits.push_back({id, 0});
+            continue;
+        }
         const std::string_view body(notes[id]->text);
-        if (query.empty() || std::search(body.begin(), body.end(), query.begin(), query.end(),
-                [](char a, char b) { return fold(a) == fold(b); }) != body.end()) ids.push_back(id);
+        const auto it = std::search(body.begin(), body.end(), query.begin(), query.end(),
+                                    [](char a, char b) { return fold(a) == fold(b); });
+        if (it != body.end()) hits.push_back({id, static_cast<size_t>(it - body.begin())});
     }
     // A clock adjustment should never bury a newly written note.
-    std::sort(ids.begin(), ids.end(), [](int a, int b) { return notes[a]->revision > notes[b]->revision; });
-    return ids;
+    std::sort(hits.begin(), hits.end(), [](Match a, Match b) {
+        return notes[a.id]->revision > notes[b.id]->revision;
+    });
+    return hits;
 }
 
 Result save(int id, const char *text, uint32_t timestamp) {
@@ -80,7 +90,7 @@ Result save(int id, const char *text, uint32_t timestamp) {
     const size_t len = std::strlen(text);
     if (len > kMaxBytes) return Result::Error;
     if (!id) {
-        for (id = 1; id <= kSlots && notes[id]; ++id) {}
+        for (id = 1; id <= kSlots && (notes[id] || unavailable[id]); ++id) {}
         if (id > kSlots) return Result::Full;
     } else if (std::strcmp(text, notes[id]->text) == 0) {
         return Result::Saved;

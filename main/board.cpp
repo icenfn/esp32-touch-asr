@@ -15,6 +15,14 @@
 
 namespace app {
 namespace board {
+
+int days_in_month(int year, int month) {
+    static constexpr int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (month < 1 || month > 12) return 0;
+    const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    return month == 2 && leap ? 29 : days[month - 1];
+}
+
 namespace {
 
 constexpr const char *TAG = "board";
@@ -79,14 +87,6 @@ void configure_pmu() {
 
 int bcd(uint8_t v) { return (v >> 4) * 10 + (v & 0x0F); }
 uint8_t to_bcd(int v) { return static_cast<uint8_t>(((v / 10) << 4) | (v % 10)); }
-
-bool is_leap(int y) { return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0); }
-
-int days_in_month(int y, int m) {
-    static const int kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    if (m < 1 || m > 12) return 0;
-    return (m == 2 && is_leap(y)) ? 29 : kDays[m - 1];
-}
 
 void read_rtc_into_system() {
     uint8_t d[7]{};
@@ -239,36 +239,11 @@ bool set_datetime(int year, int month, int day, int hour, int minute, int second
 
 namespace {
 
-void dispatch_boot_press() {
-    if (s_btn_events.on_boot_press) {
-        bsp_display_lock(0);
-        s_btn_events.on_boot_press();
-        bsp_display_unlock();
-    }
-}
-
-void dispatch_boot_long_press() {
-    if (s_btn_events.on_boot_long_press) {
-        bsp_display_lock(0);
-        s_btn_events.on_boot_long_press();
-        bsp_display_unlock();
-    }
-}
-
-void dispatch_boot_release() {
-    if (s_btn_events.on_boot_release) {
-        bsp_display_lock(0);
-        s_btn_events.on_boot_release();
-        bsp_display_unlock();
-    }
-}
-
-void dispatch_pwr_press() {
-    if (s_btn_events.on_pwr_press) {
-        bsp_display_lock(0);
-        s_btn_events.on_pwr_press();
-        bsp_display_unlock();
-    }
+void dispatch(void (*callback)()) {
+    if (!callback) return;
+    bsp_display_lock(0);
+    callback();
+    bsp_display_unlock();
 }
 
 void button_task(void *) {
@@ -296,17 +271,17 @@ void button_task(void *) {
                 boot_pressed = true;
                 boot_long_fired = false;
                 held_ms = 0;
-                dispatch_boot_press();
+                dispatch(s_btn_events.on_boot_press);
             } else if (boot_pressed) {
                 boot_pressed = false;
-                dispatch_boot_release();
+                dispatch(s_btn_events.on_boot_release);
             }
         }
         if (boot_pressed && !boot_long_fired) {
             held_ms += kButtonPollMs;
             if (held_ms >= kBootLongPressMs) {
                 boot_long_fired = true;
-                dispatch_boot_long_press();
+                dispatch(s_btn_events.on_boot_long_press);
             }
         }
 
@@ -318,7 +293,7 @@ void button_task(void *) {
                 (void)write_reg(s_pmu, 0x48, 0xFF);
                 (void)write_reg(s_pmu, 0x49, 0xFF);
                 (void)write_reg(s_pmu, 0x4A, 0xFF);
-                dispatch_pwr_press();
+                dispatch(s_btn_events.on_pwr_press);
             }
         }
         vTaskDelay(pdMS_TO_TICKS(kButtonPollMs));

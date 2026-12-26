@@ -5,7 +5,6 @@
 #include "nvs_flash.h"
 
 #include <algorithm>
-#include <cstring>
 
 namespace app {
 namespace {

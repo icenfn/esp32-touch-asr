@@ -11,5 +11,6 @@ enum class Mode { Letters26, Keypad9, Digits, Symbols };
 void attach(lv_obj_t *field, size_t max_bytes, int compact_height = 0,
             Mode initial = Mode::Letters26, bool show = false);
 bool commit();  // false if the current input cannot be committed
+bool composing();
 void close();   // discard pending composition; already entered text stays
 }  // namespace app::ime

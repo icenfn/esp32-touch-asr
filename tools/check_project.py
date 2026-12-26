@@ -56,8 +56,8 @@ for key, word in [('nihao', '你好'), ('beiwanglu', '备忘录'), ('zhongguo', 
 workflow = (root / '.github/workflows/build.yml').read_text()
 assert re.findall(r'^ +files: (.*)$', workflow, re.M) == ['dist/esp32-touch-asr-factory.bin']
 
-ui_chars = {ord(ch) for path in (root / "main").glob("*.cpp")
-            for ch in path.read_text(encoding="utf-8") if ord(ch) > 0x7E}
+ui_chars = set(range(0x20, 0x7F)) | {ord(ch) for path in (root / "main").glob("*.cpp")
+                                  for ch in path.read_text(encoding="utf-8") if ord(ch) > 0x7E}
 for size in (14, 16, 20, 24):
     font = root / f"main/fonts/font_sc_{size}.c"
     assert font.is_file() and font.stat().st_size > 100_000, f"{font.name} too small"

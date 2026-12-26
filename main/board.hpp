@@ -23,6 +23,7 @@ void set_button_events(const ButtonEvents &events);
 int battery_percent();  // -1 when unavailable
 bool charging();
 bool clock_valid();
+int days_in_month(int year, int month);
 bool set_datetime(int year, int month, int day, int hour, int minute, int second);
 
 // Non-blocking one-shot vibration pulse, active-high on GPIO18.

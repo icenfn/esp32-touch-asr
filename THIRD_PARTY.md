@@ -1,7 +1,5 @@
 # Third-party software
 
-This firmware consists of two parts: the original application (`main/`, `components/bsp_extra/`, `components/lingasr/`, `assets/asr/` licenses, and the project tooling) and the vendored board support package (`components/waveshare__esp32_s3_touch_amoled_2_06/`) plus the LingASR Preview SDK component.
-
 ## Vendored board support package
 
 `components/waveshare__esp32_s3_touch_amoled_2_06/`:
@@ -38,9 +36,8 @@ Downloaded **in GitHub Actions**, not copied into this repository:
 
 ## LingASR Preview SDK (`components/lingasr/` + `assets/asr/`)
 
-- Component: `components/lingasr/` (public headers and build integration are
-  MIT; the precompiled `liblingasr.a` and the SDK headers' component integration
-  are MIT; the ASR engine itself is not).
+- Version: **0.2.0-preview.1**. Public headers and build integration are MIT.
+  The precompiled `liblingasr.a` is a proprietary core resource.
 - Deployed resources: `assets/asr/model.bin`, `frontend.bin`, `tokens.bin`,
   `decoder.bin` — these are the **LingASR Preview core resources**.
 - Core resources are governed by the
@@ -71,14 +68,3 @@ Regenerate with `python3 tools/gen_ime_dict.py` after installing that version.
 
 See [`THIRD_PARTY_FONTS.md`](THIRD_PARTY_FONTS.md) and
 `licenses/NotoSansCJKsc-OFL.txt`.
-
-## References, not integrated dependencies
-
-LingASR: https://github.com/LingCoreX-AI/LingASR . The SDK, its component and
-the deployed ASR resources are included and governed by the texts above.
-If replacing the SDK later, obtain it from its versioned GitHub Releases and
-review its license/API/IDF compatibility before integration.
-
-The original application files (`main/`, `tools/` and the workflow)
-are MIT licensed. Dependency licenses are not replaced by the application
-license.

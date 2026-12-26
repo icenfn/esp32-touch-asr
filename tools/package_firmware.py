@@ -16,6 +16,11 @@ for name in ('bootloader/bootloader.bin', 'partition_table/partition-table.bin',
 for name in ('sdkconfig', 'partitions.csv', 'README.md'):
     shutil.copy(root / name, dist)
 
+config = set((dist / 'sdkconfig').read_text().splitlines())
+for setting in ('CONFIG_PM_ENABLE=y', 'CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_HEIGHT=40',
+                'CONFIG_LV_DEF_REFR_PERIOD=20', 'CONFIG_LV_USE_TEXTAREA=y', 'CONFIG_LV_USE_BUTTONMATRIX=y'):
+    assert setting in config, f'Build did not enable {setting}'
+
 notices = dist / 'esp32-touch-asr-licenses.zip'
 with zipfile.ZipFile(notices, 'w', zipfile.ZIP_DEFLATED) as z:
     for name in ('LICENSE', 'NOTICE', 'THIRD_PARTY.md', 'THIRD_PARTY_FONTS.md',
@@ -42,6 +47,9 @@ subprocess.run(['esptool.py', '--chip', 'esp32s3', 'merge_bin', '-o', str(image)
                cwd=build, check=True)
 data = image.read_bytes()
 assert len(data) == 16 * 1024 * 1024
+app = (dist / 'esp32-touch-asr.bin').read_bytes()
+start, size = parts['factory']
+assert len(app) <= size and data[start:start + len(app)] == app
 assert data[offset:offset + notices.stat().st_size] == notices.read_bytes()
 assert data[parts['memo'][0]:] == b'\xff' * parts['memo'][1]
 for part, name in [('asr_model', 'model'), ('asr_front', 'frontend'),

@@ -19,8 +19,13 @@ struct Note {
 
 bool init();
 bool ready();
+bool has_unavailable_notes();
 const Note *get(int id);
-std::vector<int> search(std::string_view query);
+struct Match {
+    int id;
+    size_t offset;  // byte position of the first match
+};
+std::vector<Match> search(std::string_view query);
 enum class Result { Saved, Full, Error };
 Result save(int id, const char *text, uint32_t timestamp);
 bool remove(int id);
