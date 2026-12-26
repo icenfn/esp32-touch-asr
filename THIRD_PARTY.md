@@ -58,8 +58,14 @@ Downloaded **in GitHub Actions**, not copied into this repository:
   derived from jieba and pypinyin) is MIT; original notice retained in
   `assets/asr/NOTICE` and
   `assets/asr/licenses/chinese-dictionary-MIT.txt`.
-- Manifest, resource hashes and license texts are also listed in the release
-  `SHA256SUMS` and the release license package.
+- The factory image includes a ZIP of license texts and notices in the
+  `notices` partition. The workflow artifact also contains the ZIP and checksums.
+
+## Input method
+
+`main/ime_dict.cpp` uses pypinyin 0.55.0 pronunciation data (MIT, copyright
+2016 mozillazg and 闲耘). See `assets/asr/licenses/chinese-dictionary-MIT.txt`.
+Regenerate with `python3 tools/gen_ime_dict.py` after installing that version.
 
 ## Bundled UI font
 
@@ -73,8 +79,6 @@ the deployed ASR resources are included and governed by the texts above.
 If replacing the SDK later, obtain it from its versioned GitHub Releases and
 review its license/API/IDF compatibility before integration.
 
-The original application files (`main/`, `tools/`, `docs/` and the workflow)
+The original application files (`main/`, `tools/` and the workflow)
 are MIT licensed. Dependency licenses are not replaced by the application
-license. No copyrighted commercial device artwork or commercial app assets are
-shipped; `docs/preview.png` is a generated design mockup, not a photograph of
-a finished device.
+license.

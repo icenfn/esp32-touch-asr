@@ -31,9 +31,5 @@ Generated Noto Sans CJK SC LVGL font subsets are distributed under the SIL
 Open Font License 1.1, not MIT. See [`THIRD_PARTY_FONTS.md`](THIRD_PARTY_FONTS.md)
 and `licenses/NotoSansCJKsc-OFL.txt`.
 
-## Palette and preview
-
-`docs/preview.png` is a generated design mockup of the device
-(housing, status bar, record page). It is a design illustration, **not** a
-photograph of a real device, and it does not contain any real hardware or
-user data.
+The offline input method also uses pypinyin 0.55.0 pronunciation data (MIT).
+See `assets/asr/licenses/chinese-dictionary-MIT.txt`.

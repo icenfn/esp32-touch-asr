@@ -1,84 +1,57 @@
-"""Run inside GitHub Actions after the IDF build; never compiles anything.
-
-Packages the factory image, bootloader, partition table, license files and
-checksums into dist/ for the release. Mirrors tools/package_firmware.py from
-the esp-touch-mp3 project.
-"""
+"""Package the IDF build on GitHub Actions. Keep notices inside the single image."""
+import csv
 import hashlib
-import json
 import os
-import shutil
-import zipfile
 from pathlib import Path
+import shutil
+import subprocess
+import zipfile
 
 root = Path(__file__).resolve().parents[1]
-build = root / "build"
-out = root / "dist"
-out.mkdir(exist_ok=True)
+build, dist = root / 'build', root / 'dist'
+dist.mkdir(exist_ok=True)
+for name in ('bootloader/bootloader.bin', 'partition_table/partition-table.bin',
+             'esp32-touch-asr.bin', 'flash_args', 'flasher_args.json'):
+    shutil.copy(build / name, dist)
+for name in ('sdkconfig', 'partitions.csv', 'README.md'):
+    shutil.copy(root / name, dist)
 
-# 1. Factory image (already merged by the workflow) and build outputs.
-for name in ["esp32-touch-asr.bin", "esp32-touch-asr-factory.bin",
-             "bootloader/bootloader.bin", "partition_table/partition-table.bin",
-             "flasher_args.json", "flash_args"]:
-    source = build / name
-    if source.is_file():
-        dest = out / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, dest)
+notices = dist / 'esp32-touch-asr-licenses.zip'
+with zipfile.ZipFile(notices, 'w', zipfile.ZIP_DEFLATED) as z:
+    for name in ('LICENSE', 'NOTICE', 'THIRD_PARTY.md', 'THIRD_PARTY_FONTS.md',
+                 'licenses/NotoSansCJKsc-OFL.txt', 'assets/asr/LICENSE.md', 'assets/asr/NOTICE'):
+        z.write(root / name, name)
+    for folder in ('components', 'managed_components', 'assets/asr/licenses'):
+        for path in sorted((root / folder).rglob('*')):
+            if path.is_file() and ('licenses' in path.parts or
+                                   path.name.upper().startswith(('LICENSE', 'NOTICE', 'COPYING'))):
+                z.write(path, path.relative_to(root))
+    for name in ('LICENSE', 'COPYRIGHT'):
+        path = Path(os.environ['IDF_PATH']) / name
+        if path.exists():
+            z.write(path, f'esp-idf/{name}')
 
-shutil.copyfile(root / "sdkconfig", out / "sdkconfig")
-shutil.copyfile(root / "partitions.csv", out / "partitions.csv")
-shutil.copyfile(root / "docs" / "FLASHING.md", out / "FLASHING.md")
-for filename in ["LICENSE", "NOTICE", "THIRD_PARTY.md", "THIRD_PARTY_FONTS.md"]:
-    shutil.copyfile(root / filename, out / filename)
+parts = {row[0].strip(): (int(row[3], 0), int(row[4], 0))
+         for row in csv.reader((root / 'partitions.csv').read_text().splitlines())
+         if row and not row[0].startswith('#')}
+offset, capacity = parts['notices']
+assert notices.stat().st_size <= capacity, 'notices partition too small'
+image = dist / 'esp32-touch-asr-factory.bin'
+subprocess.run(['esptool.py', '--chip', 'esp32s3', 'merge_bin', '-o', str(image),
+                '--fill-flash-size', '16MB', '@flash_args', hex(offset), str(notices)],
+               cwd=build, check=True)
+data = image.read_bytes()
+assert len(data) == 16 * 1024 * 1024
+assert data[offset:offset + notices.stat().st_size] == notices.read_bytes()
+assert data[parts['memo'][0]:] == b'\xff' * parts['memo'][1]
+for part, name in [('asr_model', 'model'), ('asr_front', 'frontend'),
+                   ('asr_tokens', 'tokens'), ('asr_backend', 'decoder')]:
+    asset = (root / 'assets/asr' / (name + '.bin')).read_bytes()
+    start, size = parts[part]
+    assert len(asset) <= size and data[start:start + len(asset)] == asset, part
 
-# 2. Font license and LingASR license package.
-font_license = root / "licenses" / "NotoSansCJKsc-OFL.txt"
-if font_license.is_file():
-    dest = out / "licenses" / font_license.name
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(font_license, dest)
-
-# 3. Collect every LICENSE / NOTICE / COPYING from vendored components and
-#    managed components (build-time dependencies).
-for dirname in ["components", "managed_components"]:
-    d = root / dirname
-    if not d.is_dir():
-        continue
-    for source in d.rglob("*"):
-        if source.is_file() and source.name.upper().startswith(("LICENSE", "NOTICE", "COPYING")):
-            dest = out / "licenses" / source.relative_to(root)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, dest)
-
-# 4. ESP-IDF root notices.
-idf = os.environ.get("IDF_PATH")
-if idf:
-    idf = Path(idf)
-    for filename in ["LICENSE", "COPYRIGHT"]:
-        if (idf / filename).is_file():
-            dest = out / "licenses" / "esp-idf" / filename
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(idf / filename, dest)
-
-# 4b. Bundle the license tree into a single zip. GitHub release asset names
-# must be unique, and the tree contains many files called LICENSE / NOTICE,
-# so the release ships the zip instead of the bare files. dist/licenses/ is
-# still kept for the CI artifact.
-license_zip = out / "esp32-touch-asr-licenses.zip"
-with zipfile.ZipFile(license_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-    for path in sorted((out / "licenses").rglob("*")):
-        if path.is_file():
-            zf.write(path, path.relative_to(out))
-
-# 5. Checksums. Cover the top-level release files (licenses are inside the zip).
-(out / "SHA256SUMS").write_text("".join(
-    f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
-    for path in sorted(out.iterdir()) if path.is_file() and path.name != "SHA256SUMS"
-))
-
-# 6. Print the flash offsets for the release body.
-args_path = build / "flasher_args.json"
-if args_path.is_file():
-    args = json.loads(args_path.read_text())
-    print("Flash offsets:", args.get("flash_files", {}))
+(dist / 'SHA256SUMS').write_text(''.join(
+    f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n'
+    for p in sorted(dist.iterdir()) if p.is_file() and p.name != 'SHA256SUMS'))
+with open(os.environ['GITHUB_ENV'], 'a') as env:
+    print('FACTORY_SHA=' + hashlib.sha256(data).hexdigest(), file=env)

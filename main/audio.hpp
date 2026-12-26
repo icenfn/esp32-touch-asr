@@ -38,7 +38,6 @@ struct AudioStatus {
     uint32_t revision = 0;      // bumped whenever notice changes
     std::string notice;
     uint32_t recording_id = 0;  // incremented when a recording is finalized
-    std::shared_ptr<Recording> last_recording;
 };
 
 // A single worker task owns the ES8311/ES7210 codec session, so recording and
@@ -47,22 +46,23 @@ class Audio {
 public:
     bool init(int volume);
     void set_volume(int volume);
-    int volume() const { return requested_volume_.load(); }
     uint32_t record_limit_seconds() const;
     bool start_record(uint32_t limit_s);
     bool stop_record();
     bool play(std::shared_ptr<Recording> rec);
     bool stop_playback();
     AudioStatus status();
+    std::shared_ptr<Recording> take_recording();
 
 private:
     bool send(struct Command *cmd);
-    void publish(const AudioStatus &s);
+    void publish(const AudioStatus &s, std::shared_ptr<Recording> finished = {});
     static void run(void *arg);
 
     QueueHandle_t queue_ = nullptr;
     std::mutex mutex_;
     AudioStatus status_;
+    std::shared_ptr<Recording> finished_;
     std::atomic<int> requested_volume_{70};
 };
 

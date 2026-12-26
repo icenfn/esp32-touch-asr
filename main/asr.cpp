@@ -91,6 +91,13 @@ bool Asr::cancel_cb(void *userdata) {
 }
 
 uint32_t Asr::submit(std::shared_ptr<Recording> rec) {
+    if (!sem_) {
+        std::lock_guard<std::mutex> lock(mu_);
+        st_ = {};
+        st_.state = AsrState::Error;
+        st_.error = "语音任务启动失败";
+        return 0;
+    }
     const uint32_t id = job_counter_.fetch_add(1) + 1;
     // Update the pending recording and the requested id under the same lock so
     // the worker can never pair a new id with an old recording (or vice versa).
@@ -102,7 +109,7 @@ uint32_t Asr::submit(std::shared_ptr<Recording> rec) {
         st_.state = AsrState::Working;
         st_.job_id = id;
     }
-    if (sem_) xSemaphoreGive(sem_);
+    xSemaphoreGive(sem_);
     return id;
 }
 
@@ -247,7 +254,7 @@ void Asr::run(void *arg) {
                 std::lock_guard<std::mutex> lock(self->mu_);
                 id = self->requested_job_.load();
                 if (id == 0 || id == self->last_handled_id_) break;
-                rec = self->pending_rec_;
+                rec = std::move(self->pending_rec_);
             }
             self->last_handled_id_ = id;
             if (!rec) break;

@@ -5,9 +5,9 @@
 # ASR asset partitions (model / frontend / tokens / decoder) for flashing.
 cmake_minimum_required(VERSION 3.16)
 
-set(PROJECT_VER "0.1.0")
+set(PROJECT_VER "0.3.0")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(esp32-touch-asr VERSION 0.1.0)
+project(esp32-touch-asr VERSION 0.3.0)
 
 lingasr_flash_assets("${CMAKE_CURRENT_LIST_DIR}/assets/asr")

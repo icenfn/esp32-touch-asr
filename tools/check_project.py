@@ -16,28 +16,46 @@ assert "CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y" in config, "expected 16 MiB flash"
 assert "CONFIG_SPIRAM_MODE_OCT=y" in config, "expected octal PSRAM"
 
 previous_end = 0
+parts = {}
 for row in csv.reader((root / "partitions.csv").read_text().splitlines()):
     if not row or row[0].lstrip().startswith("#"):
         continue
     name, kind, subtype, offset, size = [v.strip() for v in row[:5]]
     start, length = int(offset, 0), int(size, 0)
+    assert name not in parts and length > 0 and start % 4096 == length % 4096 == 0
+    parts[name] = (subtype, start, length)
     assert start >= previous_end, f"{name}: overlaps previous partition"
     assert start + length <= FLASH_BYTES, f"{name}: ends past 16 MiB"
     if kind == "app":
         assert start % 0x10000 == 0, f"{name}: app partition must be 64 KiB aligned"
     previous_end = start + length
+assert parts['notices'] == ('0x50', 0xF84000, 0x20000)
+assert parts['memo'] == ('nvs', 0xFA4000, 0x5C000) and previous_end == FLASH_BYTES
 
 cmake = (root / "main/CMakeLists.txt").read_text()
 for source in re.findall(r'"([^"]+\.(?:cpp|c))"', cmake):
     assert (root / "main" / source).is_file(), f"missing source {source}"
 
 for doc in ["README.md", "NOTICE", "THIRD_PARTY.md", "THIRD_PARTY_FONTS.md",
-            "LICENSE", "docs/preview.png", "docs/FLASHING.md", "docs/TEST_PLAN.md",
+            "LICENSE", "assets/asr/LICENSE.md", "assets/asr/licenses/chinese-dictionary-MIT.txt",
             "licenses/NotoSansCJKsc-OFL.txt"]:
     assert (root / doc).is_file(), f"missing {doc}"
 
-# Every non-ASCII character used in the UI source must be present as a glyph
-# in the generated font C sources.
+entries = re.findall(r'\{"([a-z0-9]+)", "([^"]+)"\}', (root / 'main/ime_dict.cpp').read_text())
+keys = [key for key, _ in entries]
+assert keys == sorted(set(keys)), 'IME lookup requires unique, sorted keys'
+words = {key: set(text.split()) for key, text in entries}
+t9 = str.maketrans('abcdefghijklmnopqrstuvwxyz', '22233344455566677778889999')
+for key, group in words.items():
+    assert len(key) <= 12 and all(len(word) <= 3 for word in group)
+    if key.isalpha():
+        assert group <= words[key.translate(t9)], key
+for key, word in [('nihao', '你好'), ('beiwanglu', '备忘录'), ('zhongguo', '中国'), ('nv', '女')]:
+    assert word in words[key], key
+
+workflow = (root / '.github/workflows/build.yml').read_text()
+assert re.findall(r'^ +files: (.*)$', workflow, re.M) == ['dist/esp32-touch-asr-factory.bin']
+
 ui_chars = {ord(ch) for path in (root / "main").glob("*.cpp")
             for ch in path.read_text(encoding="utf-8") if ord(ch) > 0x7E}
 for size in (14, 16, 20, 24):

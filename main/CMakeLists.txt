@@ -6,6 +6,9 @@ idf_component_register(
         "asr.cpp"
         "board.cpp"
         "settings.cpp"
+        "memo.cpp"
+        "ime.cpp"
+        "ime_dict.cpp"
         "fonts/font_sc_14.c"
         "fonts/font_sc_16.c"
         "fonts/font_sc_20.c"
@@ -13,6 +16,7 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES
         nvs_flash
+        esp_pm
         esp_timer
         esp_driver_gpio
         esp_driver_i2c

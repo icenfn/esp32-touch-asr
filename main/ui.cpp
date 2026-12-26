@@ -4,25 +4,27 @@
 #include "audio.hpp"
 #include "board.hpp"
 #include "fonts.hpp"
+#include "ime.hpp"
+#include "memo.hpp"
 #include "settings.hpp"
 
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
-#include "esp_timer.h"
 #include "lvgl.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <functional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace app {
 namespace {
 
-// Palette shared with docs/preview.png (dark slate with a soft blue accent).
 constexpr uint32_t kBg = 0x101318;
 constexpr uint32_t kSurface = 0x191C20;
 constexpr uint32_t kCard = 0x20242A;
@@ -35,7 +37,7 @@ constexpr uint32_t kWhite = 0xF2F4F8;
 constexpr uint32_t kDanger = 0xFFB4AB;
 constexpr uint32_t kRec = 0xE5484D;
 
-enum class Page { Record, Result, Settings };
+enum class Page { Record, Result, Settings, Memos, Editor };
 Page page = Page::Record;
 
 lv_obj_t *body = nullptr;
@@ -47,7 +49,8 @@ lv_obj_t *toast_obj = nullptr;
 lv_obj_t *toast_text = nullptr;
 uint32_t toast_until = 0;
 uint32_t seen_audio_rev = UINT32_MAX;
-uint32_t tick_count = 0;
+lv_timer_t *ui_timer = nullptr;
+uint32_t last_clock = 0;
 bool screen_off = false;
 lv_obj_t *wake_catcher = nullptr;  // full-screen touch layer while the screen is off
 lv_point_t wake_press_pt{};
@@ -76,7 +79,6 @@ uint32_t rec_notice_rev = 0;
 
 // Result page widgets, shared recording and view caches.
 lv_obj_t *res_duration_label = nullptr;
-lv_obj_t *res_play_btn = nullptr;
 lv_obj_t *res_play_label = nullptr;
 lv_obj_t *res_progress = nullptr;
 lv_obj_t *res_spinner = nullptr;
@@ -85,20 +87,29 @@ lv_obj_t *res_text_label = nullptr;
 lv_obj_t *res_progress_label = nullptr;
 lv_obj_t *res_retry_btn = nullptr;
 std::shared_ptr<Recording> current_rec;
-uint32_t result_job = 0;
-std::string result_sig;
+lv_obj_t *res_save = nullptr;
+AsrStatus last_result;
 bool last_play_playing = false;
 std::string last_duration_text;
 
 // Settings page widgets.
-lv_obj_t *settings_scroll = nullptr;
 lv_obj_t *settings_date_label = nullptr;
 lv_obj_t *settings_time_label = nullptr;
-lv_obj_t *settings_modal = nullptr;
+lv_obj_t *modal = nullptr;
+
+lv_obj_t *search_box = nullptr, *memo_rows = nullptr, *memo_page_label = nullptr;
+std::string query;
+std::vector<int> matches;
+size_t memo_page = 0;
+bool search_pending = false;
 
 void open_record_page();
 void open_result_page(std::shared_ptr<Recording> rec);
 void open_settings_page();
+void start_page(Page next);
+void open_memos();
+void open_editor(int id);
+bool save_note(int id, const char *text);
 void go_record_from_result();
 void show_toast(const std::string &text);
 void save_settings();
@@ -115,7 +126,9 @@ void bind_event(lv_obj_t *obj, lv_event_code_t code, Fn fn) {
         obj,
         [](lv_event_t *e) {
             auto *f = static_cast<std::function<void(lv_event_t *)> *>(lv_event_get_user_data(e));
-            if (f && *f) (*f)(e);
+            // Navigation may delete the widget (and its stored callback).
+            auto callback = *f;
+            callback(e);
         },
         code, data);
     lv_obj_add_event_cb(
@@ -163,21 +176,26 @@ lv_obj_t *make_card(lv_obj_t *parent, uint32_t bg, int radius,
     return o;
 }
 
-lv_obj_t *make_icon_button(lv_obj_t *parent, const char *symbol,
-                           std::function<void()> action) {
+lv_obj_t *button(lv_obj_t *parent, const char *text, int width, int height,
+                 std::function<void()> action, uint32_t bg = kCard, uint32_t fg = kAccent) {
     lv_obj_t *b = lv_button_create(parent);
-    lv_obj_set_size(b, 40, 40);
+    lv_obj_set_size(b, width, height);
     lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(b, lv_color_hex(kCard), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_width(b, bg == kCard ? 1 : 0, 0);
     lv_obj_set_style_border_color(b, lv_color_hex(kOutline), 0);
     lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_set_style_pad_all(b, 0, 0);
-    lv_obj_t *l = make_label(b, symbol, kWhite, font_sc_16());
+    lv_obj_t *l = make_label(b, text, fg, font_sc_16());
     lv_obj_center(l);
     bind_event(b, LV_EVENT_CLICKED, [action = std::move(action)](lv_event_t *) { action(); });
     return b;
+}
+
+void heading(const char *title, std::function<void()> back) {
+    lv_obj_set_pos(button(body, LV_SYMBOL_LEFT, 40, 40, std::move(back), kCard, kWhite), 0, 2);
+    lv_obj_set_pos(make_label(body, title, kWhite, font_sc_24()), 52, 4);
 }
 
 std::string format_duration_sec(uint32_t ms) {
@@ -194,15 +212,6 @@ std::string format_clock(uint32_t ms) {
     return buf;
 }
 
-void reset_page_pointers() {
-    rec_arc = rec_button = rec_mic = rec_stop = rec_hint = rec_sub = nullptr;
-    rec_mic_capsule = rec_mic_holder = rec_mic_stem = rec_mic_base = nullptr;
-    res_duration_label = res_play_btn = res_play_label = res_progress = nullptr;
-    res_spinner = res_content = res_text_label = res_progress_label = nullptr;
-    res_retry_btn = nullptr;
-    settings_scroll = settings_date_label = settings_time_label = nullptr;
-}
-
 void show_toast(const std::string &text) {
     if (!toast_obj || !toast_text || text.empty()) return;
     lv_label_set_text(toast_text, text.c_str());
@@ -216,20 +225,32 @@ void save_settings() {
 }
 
 void close_modal() {
-    if (!settings_modal) return;
-    lv_obj_t *m = settings_modal;
-    settings_modal = nullptr;
-    lv_obj_delete_async(m);
+    if (!modal) return;
+    lv_obj_delete(modal);
+    modal = nullptr;
 }
 
 // ---------------------------------------------------------------------------
 // Status bar
 
-void refresh_status_bar() {
-    if (!clock_label) return;
-
+void refresh_status_bar(bool force = false) {
+    char clock[8] = "--:--";
+    if (board::clock_valid()) {
+        const time_t now = time(nullptr);
+        tm t{};
+        localtime_r(&now, &t);
+        strftime(clock, sizeof(clock), "%H:%M", &t);
+    }
+    if (std::strcmp(clock, lv_label_get_text(clock_label))) lv_label_set_text(clock_label, clock);
+    static int last_pct = -2;
+    static uint32_t last_power = 0;
+    if (!force && lv_tick_elaps(last_power) < 5000) return;
+    last_power = lv_tick_get();
+    if (board::charging()) lv_obj_remove_flag(charge_icon, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(charge_icon, LV_OBJ_FLAG_HIDDEN);
     const int pct = board::battery_percent();
-    const bool charging = board::charging();
+    if (pct == last_pct) return;
+    last_pct = pct;
     const int clamped = pct < 0 ? 0 : std::clamp(pct, 0, 100);
     lv_obj_set_width(battery_fill, clamped * 46 / 100);
     lv_obj_set_style_bg_color(battery_fill,
@@ -241,20 +262,6 @@ void refresh_status_bar() {
         std::snprintf(text, sizeof(text), "%d", pct);
     }
     lv_label_set_text(battery_text, text);
-    if (charging) {
-        lv_obj_remove_flag(charge_icon, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(charge_icon, LV_OBJ_FLAG_HIDDEN);
-    }
-
-    char clock[8] = "--:--";
-    if (board::clock_valid()) {
-        const time_t now = time(nullptr);
-        tm t{};
-        localtime_r(&now, &t);
-        strftime(clock, sizeof(clock), "%H:%M", &t);
-    }
-    lv_label_set_text(clock_label, clock);
 }
 
 // ---------------------------------------------------------------------------
@@ -359,6 +366,9 @@ void wake_screen() {
     destroy_wake_catcher();
     if (!screen_off) return;
     screen_off = false;
+    lv_timer_resume(ui_timer);
+    lv_timer_ready(ui_timer);
+    refresh_status_bar(true);
     lv_display_trigger_activity(nullptr);
     (void)bsp_display_brightness_set(settings.s.brightness);
 }
@@ -366,6 +376,7 @@ void wake_screen() {
 void enter_screen_off() {
     if (screen_off) return;
     screen_off = true;
+    lv_timer_pause(ui_timer);
     (void)bsp_display_brightness_set(0);
     if (wake_catcher) return;
 
@@ -473,7 +484,7 @@ void build_record_page() {
     lv_obj_set_style_bg_color(rec_button, lv_color_hex(kAccent), 0);
     lv_obj_set_style_bg_opa(rec_button, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(rec_button, 0, 0);
-    lv_obj_set_style_shadow_width(rec_button, 28, 0);
+    lv_obj_set_style_shadow_width(rec_button, 10, 0);
     lv_obj_set_style_shadow_color(rec_button, lv_color_hex(kAccent), 0);
     lv_obj_set_style_shadow_opa(rec_button, LV_OPA_30, 0);
     lv_obj_set_style_shadow_offset_y(rec_button, 8, 0);
@@ -537,19 +548,15 @@ void build_record_page() {
     lv_obj_set_style_text_align(rec_sub, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(rec_sub, LV_ALIGN_TOP_MID, 0, 338);
 
-    lv_obj_t *settings_btn = lv_button_create(body);
-    lv_obj_set_size(settings_btn, 150, 46);
-    lv_obj_align(settings_btn, LV_ALIGN_TOP_MID, 0, 370);
-    lv_obj_set_style_radius(settings_btn, 23, 0);
-    lv_obj_set_style_bg_color(settings_btn, lv_color_hex(kCard), 0);
-    lv_obj_set_style_bg_opa(settings_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(settings_btn, 1, 0);
-    lv_obj_set_style_border_color(settings_btn, lv_color_hex(kOutline), 0);
-    lv_obj_set_style_shadow_width(settings_btn, 0, 0);
-    lv_obj_set_style_pad_all(settings_btn, 0, 0);
-    lv_obj_t *sl = make_label(settings_btn, LV_SYMBOL_SETTINGS " 设置", kAccent, font_sc_16());
-    lv_obj_center(sl);
-    bind_event(settings_btn, LV_EVENT_CLICKED, [](lv_event_t *) { open_settings_page(); });
+    lv_obj_set_pos(button(body, LV_SYMBOL_LIST " 备忘录", 150, 46, [] {
+        if (rec_active || rec_pressed_short) return;
+        query.clear();
+        memo_page = 0;
+        open_memos();
+    }), 32, 370);
+    lv_obj_set_pos(button(body, LV_SYMBOL_SETTINGS " 设置", 150, 46, [] {
+        if (!rec_active && !rec_pressed_short) open_settings_page();
+    }), 196, 370);
 
     // Record button long-press (LVGL) and the BOOT side button long-press both
     // map to the same capture flow; the BOOT path starts the vibration first.
@@ -570,7 +577,7 @@ void update_record_page(const AudioStatus &s) {
 
     if (s.recording_id != record_start_id) {
         // The worker finalized the take (release, memory limit or read error).
-        std::shared_ptr<Recording> finished = s.last_recording;
+        auto finished = audio.take_recording();
         rec_active = false;
         rec_stop_requested = false;
         if (finished) {
@@ -622,16 +629,24 @@ void on_play_clicked() {
 
 void on_retry_clicked() {
     if (page != Page::Result || !current_rec) return;
-    result_job = asr.submit(current_rec);
-    result_sig.clear();
+    asr.submit(current_rec);
     refresh_result_view(asr.status(), true);
 }
 
 void build_result_page() {
-    lv_obj_t *back = make_icon_button(body, LV_SYMBOL_LEFT, [] { go_record_from_result(); });
-    lv_obj_set_pos(back, 0, 2);
-    lv_obj_t *title = make_label(body, "识别结果", kWhite, font_sc_24());
-    lv_obj_set_pos(title, 52, 6);
+    heading("识别结果", go_record_from_result);
+    res_save = button(body, "存入备忘录", 112, 40, [] {
+        if (last_result.state != AsrState::Done || last_result.text.empty()) return;
+        if (audio.status().state == AudioState::Playing) {
+            show_toast("请先停止回放");
+            return;
+        }
+        if (save_note(0, last_result.text.c_str())) {
+            lv_obj_add_flag(res_save, LV_OBJ_FLAG_HIDDEN);
+            show_toast("已存入备忘录");
+        }
+    });
+    lv_obj_set_pos(res_save, 266, 2);
 
     lv_obj_t *play_card = make_card(body, kSurface, 22, kOutline);
     lv_obj_set_pos(play_card, 0, 50);
@@ -652,18 +667,9 @@ void build_result_page() {
     res_duration_label = make_label(play_card, dur_text.c_str(), kMuted, font_sc_14());
     lv_obj_set_pos(res_duration_label, 66, 38);
 
-    res_play_btn = lv_button_create(play_card);
+    auto *res_play_btn = button(play_card, LV_SYMBOL_PLAY " 回放", 110, 42, on_play_clicked, kAccent, kOnAccent);
     lv_obj_set_pos(res_play_btn, 254, 14);
-    lv_obj_set_size(res_play_btn, 110, 42);
-    lv_obj_set_style_radius(res_play_btn, 21, 0);
-    lv_obj_set_style_bg_color(res_play_btn, lv_color_hex(kAccent), 0);
-    lv_obj_set_style_bg_opa(res_play_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(res_play_btn, 0, 0);
-    lv_obj_set_style_shadow_width(res_play_btn, 0, 0);
-    lv_obj_set_style_pad_all(res_play_btn, 0, 0);
-    res_play_label = make_label(res_play_btn, LV_SYMBOL_PLAY " 回放", kOnAccent, font_sc_16());
-    lv_obj_center(res_play_label);
-    bind_event(res_play_btn, LV_EVENT_CLICKED, [](lv_event_t *) { on_play_clicked(); });
+    res_play_label = lv_obj_get_child(res_play_btn, 0);
 
     res_progress = lv_bar_create(play_card);
     lv_obj_set_pos(res_progress, 14, 80);
@@ -726,47 +732,19 @@ void build_result_page() {
     lv_obj_set_flex_align(actions, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(actions, 12, 0);
 
-    res_retry_btn = lv_button_create(actions);
-    lv_obj_set_height(res_retry_btn, 44);
-    lv_obj_set_width(res_retry_btn, 0);
+    res_retry_btn = button(actions, LV_SYMBOL_REFRESH " 重新识别", 0, 44, on_retry_clicked, kHigh);
     lv_obj_set_flex_grow(res_retry_btn, 1);
-    lv_obj_set_style_radius(res_retry_btn, 18, 0);
-    lv_obj_set_style_bg_color(res_retry_btn, lv_color_hex(kHigh), 0);
-    lv_obj_set_style_bg_opa(res_retry_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(res_retry_btn, 0, 0);
-    lv_obj_set_style_shadow_width(res_retry_btn, 0, 0);
-    lv_obj_set_style_pad_all(res_retry_btn, 0, 0);
-    lv_obj_t *rl = make_label(res_retry_btn, LV_SYMBOL_REFRESH " 重新识别", kAccent, font_sc_16());
-    lv_obj_center(rl);
-    bind_event(res_retry_btn, LV_EVENT_CLICKED, [](lv_event_t *) { on_retry_clicked(); });
-
-    lv_obj_t *again = lv_button_create(actions);
-    lv_obj_set_height(again, 44);
-    lv_obj_set_width(again, 0);
+    lv_obj_t *again = button(actions, "再次录音", 0, 44, go_record_from_result, kAccent, kOnAccent);
     lv_obj_set_flex_grow(again, 1);
-    lv_obj_set_style_radius(again, 18, 0);
-    lv_obj_set_style_bg_color(again, lv_color_hex(kAccent), 0);
-    lv_obj_set_style_bg_opa(again, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(again, 0, 0);
-    lv_obj_set_style_shadow_width(again, 0, 0);
-    lv_obj_set_style_pad_all(again, 0, 0);
-    lv_obj_t *al = make_label(again, "再次录音", kOnAccent, font_sc_16());
-    lv_obj_center(al);
-    bind_event(again, LV_EVENT_CLICKED, [](lv_event_t *) { go_record_from_result(); });
-}
-
-std::string result_signature(const AsrStatus &st) {
-    return std::to_string(static_cast<int>(st.state)) + "|" +
-           std::to_string(st.job_id) + "|" +
-           std::to_string(st.segments_done) + "|" +
-           std::to_string(st.segments_total) + "|" + st.text + "|" + st.error;
 }
 
 void refresh_result_view(const AsrStatus &st, bool force) {
     if (page != Page::Result || !res_text_label) return;
-    const std::string sig = result_signature(st);
-    if (!force && sig == result_sig) return;
-    result_sig = sig;
+    if (!force && st.state == last_result.state && st.job_id == last_result.job_id &&
+        st.segments_done == last_result.segments_done && st.segments_total == last_result.segments_total) return;
+    last_result = st;
+    if (st.state == AsrState::Done && !st.text.empty()) lv_obj_remove_flag(res_save, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(res_save, LV_OBJ_FLAG_HIDDEN);
 
     switch (st.state) {
         case AsrState::Working: {
@@ -822,6 +800,7 @@ void refresh_result_view(const AsrStatus &st, bool force) {
 void refresh_playback_view(const AudioStatus &s) {
     if (page != Page::Result || !res_play_label) return;
     const bool playing = s.state == AudioState::Playing;
+    if (!playing && !last_play_playing && !last_duration_text.empty()) return;
     if (playing != last_play_playing) {
         last_play_playing = playing;
         lv_label_set_text(res_play_label, playing ? LV_SYMBOL_STOP " 停止" : LV_SYMBOL_PLAY " 回放");
@@ -943,8 +922,7 @@ void refresh_settings_clock() {
 }
 
 void open_datetime_modal() {
-    if (page != Page::Settings || settings_modal) return;
-    close_modal();
+    if (page != Page::Settings || modal) return;
 
     int year = 2026, month = 1, day = 1, hour = 12, minute = 0;
     if (board::clock_valid()) {
@@ -967,7 +945,7 @@ void open_datetime_modal() {
     lv_obj_set_style_radius(scrim, 0, 0);
     lv_obj_set_style_pad_all(scrim, 0, 0);
     lv_obj_remove_flag(scrim, LV_OBJ_FLAG_SCROLLABLE);
-    settings_modal = scrim;
+    modal = scrim;
 
     lv_obj_t *panel = lv_obj_create(scrim);
     lv_obj_set_size(panel, 374, LV_SIZE_CONTENT);
@@ -977,9 +955,7 @@ void open_datetime_modal() {
     lv_obj_set_style_border_width(panel, 1, 0);
     lv_obj_set_style_border_color(panel, lv_color_hex(kOutline), 0);
     lv_obj_set_style_radius(panel, 24, 0);
-    lv_obj_set_style_shadow_width(panel, 30, 0);
-    lv_obj_set_style_shadow_color(panel, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(panel, LV_OPA_40, 0);
+    lv_obj_set_style_shadow_width(panel, 0, 0);
     lv_obj_set_style_pad_all(panel, 16, 0);
     lv_obj_set_style_pad_row(panel, 12, 0);
     lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
@@ -1079,19 +1055,9 @@ void open_datetime_modal() {
 
     auto make_dialog_button = [buttons](const char *text, bool accent,
                                         std::function<void()> action) {
-        lv_obj_t *b = lv_button_create(buttons);
-        lv_obj_set_height(b, 44);
-        lv_obj_set_width(b, 0);
+        auto *b = button(buttons, text, 0, 44, std::move(action), accent ? kAccent : kHigh,
+                         accent ? kOnAccent : kWhite);
         lv_obj_set_flex_grow(b, 1);
-        lv_obj_set_style_radius(b, 18, 0);
-        lv_obj_set_style_bg_color(b, lv_color_hex(accent ? kAccent : kHigh), 0);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(b, 0, 0);
-        lv_obj_set_style_shadow_width(b, 0, 0);
-        lv_obj_set_style_pad_all(b, 0, 0);
-        lv_obj_t *l = make_label(b, text, accent ? kOnAccent : kWhite, font_sc_16());
-        lv_obj_center(l);
-        bind_event(b, LV_EVENT_CLICKED, [action = std::move(action)](lv_event_t *) { action(); });
     };
 
     make_dialog_button("取消", false, [] { close_modal(); });
@@ -1113,14 +1079,11 @@ void open_datetime_modal() {
 }
 
 void build_settings_page() {
-    lv_obj_t *back = make_icon_button(body, LV_SYMBOL_LEFT, [] { open_record_page(); });
-    lv_obj_set_pos(back, 0, 2);
-    lv_obj_t *title = make_label(body, "设置", kWhite, font_sc_24());
-    lv_obj_set_pos(title, 52, 6);
+    heading("设置", open_record_page);
     lv_obj_t *auto_save = make_label(body, "自动保存", kMuted, font_sc_14());
     lv_obj_align(auto_save, LV_ALIGN_TOP_RIGHT, 4, 12);
 
-    settings_scroll = lv_obj_create(body);
+    auto *settings_scroll = lv_obj_create(body);
     lv_obj_set_pos(settings_scroll, 0, 50);
     lv_obj_set_size(settings_scroll, 378, 378);
     lv_obj_set_style_bg_opa(settings_scroll, LV_OPA_TRANSP, 0);
@@ -1142,18 +1105,8 @@ void build_settings_page() {
     lv_obj_set_pos(settings_date_label, 14, 12);
     settings_time_label = make_label(time_card, "", kMuted, font_sc_14());
     lv_obj_set_pos(settings_time_label, 14, 40);
-    lv_obj_t *adjust = lv_button_create(time_card);
+    lv_obj_t *adjust = button(time_card, "调整", 78, 38, open_datetime_modal, kHigh);
     lv_obj_set_pos(adjust, 286, 18);
-    lv_obj_set_size(adjust, 78, 38);
-    lv_obj_set_style_radius(adjust, 19, 0);
-    lv_obj_set_style_bg_color(adjust, lv_color_hex(kHigh), 0);
-    lv_obj_set_style_bg_opa(adjust, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(adjust, 0, 0);
-    lv_obj_set_style_shadow_width(adjust, 0, 0);
-    lv_obj_set_style_pad_all(adjust, 0, 0);
-    lv_obj_t *adjust_label = make_label(adjust, "调整", kAccent, font_sc_16());
-    lv_obj_center(adjust_label);
-    bind_event(adjust, LV_EVENT_CLICKED, [](lv_event_t *) { open_datetime_modal(); });
 
     make_section_label(settings_scroll, "声音与显示");
     lv_obj_t *av_card = make_group_card(settings_scroll);
@@ -1270,52 +1223,202 @@ void build_settings_page() {
 }
 
 // ---------------------------------------------------------------------------
+// Memos
+
+lv_obj_t *text_field(const char *initial, bool single) {
+    auto *field = lv_textarea_create(body);
+    lv_obj_set_pos(field, 0, 52);
+    lv_textarea_set_one_line(field, single);
+    lv_obj_set_size(field, 378, single ? 46 : 362);
+    lv_obj_set_style_pad_all(field, 10, 0);
+    lv_obj_set_style_radius(field, 18, 0);
+    lv_obj_set_style_border_width(field, 1, 0);
+    lv_obj_set_style_border_color(field, lv_color_hex(kOutline), 0);
+    lv_obj_set_style_bg_color(field, lv_color_hex(kCard), 0);
+    lv_obj_set_style_text_font(field, font_sc_16(), 0);
+    lv_obj_set_style_text_color(field, lv_color_hex(kWhite), 0);
+    lv_obj_set_style_text_color(field, lv_color_hex(kMuted), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_border_color(field, lv_color_hex(kAccent), LV_PART_CURSOR);
+    lv_obj_set_style_anim_duration(field, 0, LV_PART_CURSOR);
+    lv_textarea_set_placeholder_text(field, single ? "全文搜索" : "输入备忘录内容");
+    lv_textarea_set_text(field, initial);
+    return field;
+}
+
+bool save_note(int id, const char *text) {
+    if (!*text || std::strspn(text, " \r\n\t") == std::strlen(text)) {
+        show_toast("内容不能为空");
+        return false;
+    }
+    if (std::strlen(text) > memo::kMaxBytes) {
+        show_toast("内容超过 2000 字节");
+        return false;
+    }
+    auto result = memo::save(id, text, board::clock_valid() ? static_cast<uint32_t>(time(nullptr)) : 0);
+    if (result == memo::Result::Saved) return true;
+    show_toast(result == memo::Result::Full ? "备忘录已满，请先删除部分内容" : "备忘录保存失败");
+    return false;
+}
+
+constexpr size_t kRows = 3;
+
+void draw_memos() {
+    lv_obj_clean(memo_rows);
+    const size_t pages = (matches.size() + kRows - 1) / kRows;
+    memo_page = pages ? std::min(memo_page, pages - 1) : 0;
+    std::string count = std::to_string(matches.size()) + " 条  ·  " +
+        std::to_string(pages ? memo_page + 1 : 0) + " / " + std::to_string(pages);
+    lv_label_set_text(memo_page_label, count.c_str());
+    if (matches.empty()) {
+        auto *empty = make_label(memo_rows, query.empty() ? "暂无备忘录，点击新建" : "没有匹配的备忘录",
+                                 kMuted, font_sc_16());
+        lv_obj_align(empty, LV_ALIGN_TOP_MID, 0, 16);
+        return;
+    }
+    for (size_t row = 0; row < kRows; ++row) {
+        const size_t index = memo_page * kRows + row;
+        if (index >= matches.size()) break;
+        const int id = matches[index];
+        const auto *n = memo::get(id);
+        auto *card = make_card(memo_rows, kSurface, 18, kOutline);
+        lv_obj_set_pos(card, 0, row * 86);
+        lv_obj_set_size(card, 378, 78);
+        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_color(card, lv_color_hex(kHigh), LV_STATE_PRESSED);
+        bind_event(card, LV_EVENT_CLICKED, [id](lv_event_t *) {
+            if (!search_pending) open_editor(id);
+        });
+        std::string preview(n->text);
+        std::replace(preview.begin(), preview.end(), '\n', ' ');
+        auto *label = make_label(card, preview.c_str(), kWhite, font_sc_16());
+        lv_obj_set_pos(label, 14, 10);
+        lv_obj_set_size(label, 322, 26);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+        char date[24] = "时间未设置";
+        if (n->timestamp) {
+            const time_t stamp = n->timestamp;
+            tm t{};
+            localtime_r(&stamp, &t);
+            strftime(date, sizeof(date), "%Y-%m-%d  %H:%M", &t);
+        }
+        lv_obj_set_pos(make_label(card, date, kMuted, font_sc_14()), 14, 42);
+        lv_obj_align(make_label(card, LV_SYMBOL_RIGHT, kAccent, font_sc_16()), LV_ALIGN_RIGHT_MID, -16, 0);
+    }
+}
+
+void search_memos() {
+    search_pending = false;
+    query = lv_textarea_get_text(search_box);
+    matches = memo::search(query);
+    draw_memos();
+}
+
+void open_memos() {
+    if (!memo::ready()) { show_toast("备忘录存储不可用"); return; }
+    start_page(Page::Memos);
+    heading("备忘录", open_record_page);
+    lv_obj_set_pos(button(body, "+ 新建", 92, 40, [] { open_editor(0); }, kAccent, kOnAccent), 286, 2);
+    search_box = text_field(query.c_str(), true);
+    ime::attach(search_box, 128);
+    bind_event(search_box, LV_EVENT_VALUE_CHANGED, [](lv_event_t *) {
+        search_pending = true;
+        memo_page = 0;
+    });
+    memo_rows = lv_obj_create(body);
+    make_plain(memo_rows);
+    lv_obj_set_pos(memo_rows, 0, 106);
+    lv_obj_set_size(memo_rows, 378, 250);
+    memo_page_label = make_label(body, "", kMuted, font_sc_14());
+    lv_obj_align(memo_page_label, LV_ALIGN_TOP_MID, 0, 382);
+    lv_obj_set_pos(button(body, LV_SYMBOL_LEFT " 上一页", 100, 42, [] {
+        if (memo_page) { --memo_page; draw_memos(); }
+    }), 8, 372);
+    lv_obj_set_pos(button(body, "下一页 " LV_SYMBOL_RIGHT, 100, 42, [] {
+        if ((memo_page + 1) * kRows < matches.size()) { ++memo_page; draw_memos(); }
+    }), 270, 372);
+    search_memos();
+}
+
+void confirm(const char *prompt, const char *ok, std::function<void()> action) {
+    modal = make_card(lv_layer_top(), 0, 0, 0);
+    lv_obj_set_size(modal, BSP_LCD_H_RES, BSP_LCD_V_RES);
+    lv_obj_set_style_bg_opa(modal, LV_OPA_60, 0);
+    lv_obj_add_flag(modal, LV_OBJ_FLAG_CLICKABLE);
+    auto *panel = make_card(modal, kCard, 22, kOutline);
+    lv_obj_set_size(panel, 330, 150);
+    lv_obj_center(panel);
+    lv_obj_align(make_label(panel, prompt, kWhite, font_sc_20()), LV_ALIGN_TOP_MID, 0, 26);
+    lv_obj_set_pos(button(panel, "取消", 136, 44, close_modal, kHigh), 20, 82);
+    lv_obj_set_pos(button(panel, ok, 136, 44, [action = std::move(action)] {
+        close_modal();
+        action();
+    }, kHigh, kDanger), 172, 82);
+}
+
+void open_editor(int id) {
+    start_page(Page::Editor);
+    auto *note = memo::get(id);
+    const char *initial = note ? note->text : "";
+    auto *field = text_field(initial, false);
+    if (note) lv_textarea_set_cursor_pos(field, 0);
+    heading(note ? "备忘录" : "新建", [field, initial] {
+        if (std::strcmp(lv_textarea_get_text(field), initial))
+            confirm("放弃未保存的内容？", "放弃", open_memos);
+        else open_memos();
+    });
+    if (note) {
+        lv_obj_set_pos(button(body, "删除", 74, 40, [id] {
+            confirm("删除这条备忘录？", "删除", [id] {
+                if (memo::remove(id)) open_memos();
+                else show_toast("删除失败");
+            });
+        }, kCard, kDanger), 210, 2);
+    }
+    lv_obj_set_pos(button(body, "保存", 84, 40, [id, field] {
+        if (!ime::commit() || !save_note(id, lv_textarea_get_text(field))) return;
+        query.clear();
+        memo_page = 0;
+        open_memos();
+        show_toast("已保存");
+    }, kAccent, kOnAccent), 294, 2);
+    ime::attach(field, memo::kMaxBytes, 116, ime::Mode::Letters26, !note);
+}
+
 // Navigation
 
-void open_record_page() {
-    page = Page::Record;
-    rec_active = false;
-    rec_stop_requested = false;
-    rec_pressed_short = false;
-    boot_owned_press = false;
-    boot_active = false;
+void start_page(Page next) {
+    ime::close();
     close_modal();
-    reset_page_pointers();
+    page = next;
+    rec_active = rec_stop_requested = rec_pressed_short = false;
+    boot_owned_press = boot_active = search_pending = false;
+    last_result = {};
+    lv_obj_add_flag(toast_obj, LV_OBJ_FLAG_HIDDEN);
+    toast_until = 0;
+    // Invalidate just the common content rectangle before replacing its children.
+    lv_obj_invalidate(body);
     lv_obj_clean(body);
+}
+
+void open_record_page() {
+    start_page(Page::Record);
     build_record_page();
 }
 
 void open_result_page(std::shared_ptr<Recording> rec) {
     if (!rec) return;
-    close_modal();
-    page = Page::Result;
-    rec_active = false;
-    rec_stop_requested = false;
-    rec_pressed_short = false;
-    boot_owned_press = false;
-    boot_active = false;
-    reset_page_pointers();
-    lv_obj_clean(body);
+    start_page(Page::Result);
     current_rec = std::move(rec);
-    result_sig.clear();
     last_play_playing = false;
     last_duration_text.clear();
     build_result_page();
-    result_job = asr.submit(current_rec);
+    asr.submit(current_rec);
     refresh_result_view(asr.status(), true);
     refresh_playback_view(audio.status());
 }
 
 void open_settings_page() {
-    close_modal();
-    page = Page::Settings;
-    rec_active = false;
-    rec_stop_requested = false;
-    rec_pressed_short = false;
-    boot_owned_press = false;
-    boot_active = false;
-    reset_page_pointers();
-    lv_obj_clean(body);
+    start_page(Page::Settings);
     build_settings_page();
     refresh_settings_clock();
 }
@@ -1339,23 +1442,21 @@ void on_tick(lv_timer_t *) {
         if (!a.notice.empty()) show_toast(a.notice);
     }
 
-    if (page == Page::Record) {
-        update_record_page(a);
-    }
+    if (page == Page::Record && rec_active) update_record_page(a);
+    if (page == Page::Memos && search_pending) search_memos();
 
     bool asr_working = false;
     if (page == Page::Result) {
-        const AsrStatus st = asr.status();
-        asr_working = st.state == AsrState::Working;
-        refresh_result_view(st);
-        refresh_playback_view(audio.status());
+        if (last_result.state == AsrState::Working) refresh_result_view(asr.status());
+        asr_working = last_result.state == AsrState::Working;
+        refresh_playback_view(a);
     }
 
-    if ((tick_count % 5) == 0) {
+    if (lv_tick_elaps(last_clock) >= 1000) {
+        last_clock = now;
         refresh_status_bar();
-        if (page == Page::Settings) refresh_settings_clock();
+        if (page == Page::Settings && !modal) refresh_settings_clock();
     }
-    ++tick_count;
 
     if (toast_until && static_cast<int32_t>(now - toast_until) >= 0) {
         lv_obj_add_flag(toast_obj, LV_OBJ_FLAG_HIDDEN);
@@ -1364,19 +1465,13 @@ void on_tick(lv_timer_t *) {
 
     // Keep the display awake while actively recording, recognizing, playing or
     // editing the date/time dialog. Otherwise honor the configured timeout.
-    bool keep_awake = rec_active || rec_pressed_short || settings_modal != nullptr ||
+    bool keep_awake = rec_active || rec_pressed_short || modal != nullptr ||
                       asr_working || (page == Page::Result && a.state == AudioState::Playing);
     if (keep_awake) lv_display_trigger_activity(nullptr);
 
     const uint32_t timeout_ms =
         static_cast<uint32_t>(std::clamp<int32_t>(settings.s.screen_timeout_s, 5, 30)) * 1000u;
-    if (!screen_off) {
-        if (!keep_awake && lv_display_get_inactive_time(nullptr) >= timeout_ms) {
-            enter_screen_off();
-        }
-    } else if (keep_awake) {
-        wake_screen();
-    }
+    if (!keep_awake && lv_display_get_inactive_time(nullptr) >= timeout_ms) enter_screen_off();
 }
 
 }  // namespace
@@ -1459,10 +1554,9 @@ void ui_start() {
     lv_obj_set_style_text_align(toast_text, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_add_flag(toast_obj, LV_OBJ_FLAG_HIDDEN);
 
-    reset_page_pointers();
     open_record_page();
-    refresh_status_bar();
-    lv_timer_create(on_tick, 100, nullptr);
+    refresh_status_bar(true);
+    ui_timer = lv_timer_create(on_tick, 100, nullptr);
 }
 
 }  // namespace app

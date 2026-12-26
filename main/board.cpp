@@ -4,12 +4,12 @@
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include <cstdlib>
-#include <cstring>
 #include <ctime>
 #include <sys/time.h>
 
@@ -130,6 +130,11 @@ void vib_timeout(void *) {
 }  // namespace
 
 void init() {
+    esp_pm_config_t pm{};
+    pm.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
+    pm.min_freq_mhz = 80;
+    pm.light_sleep_enable = false;  // preserve touch and GPIO0 polling
+    if (esp_pm_configure(&pm) != ESP_OK) ESP_LOGW(TAG, "CPU frequency scaling unavailable");
     setenv("TZ", "CST-8", 1);
     tzset();
 
@@ -232,14 +237,6 @@ bool set_datetime(int year, int month, int day, int hour, int minute, int second
     return true;
 }
 
-bool shutdown_device() {
-    // AXP2101 common config (0x10) bit0: software power-off. XPowersLib
-    // shutdown() sets this bit the same way.
-    uint8_t ctrl = 0;
-    if (!read_reg(s_pmu, 0x10, &ctrl, 1)) return false;
-    return write_reg(s_pmu, 0x10, static_cast<uint8_t>(ctrl | 0x01));
-}
-
 namespace {
 
 void dispatch_boot_press() {
@@ -313,9 +310,8 @@ void button_task(void *) {
             }
         }
 
-        // Poll the AXP2101 PKEY press event about every 60 ms (I2C traffic
-        // stays off the 20 ms GPIO0 debounce path).
-        if (++pwr_div >= 3) {
+        // PKEY is latched, unlike the GPIO0 level sampled for debounce.
+        if (++pwr_div >= 6) {
             pwr_div = 0;
             uint8_t sts = 0;
             if (read_reg(s_pmu, 0x49, &sts, 1) && (sts & 0x01)) {

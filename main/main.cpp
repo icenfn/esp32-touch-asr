@@ -1,6 +1,7 @@
 #include "asr.hpp"
 #include "audio.hpp"
 #include "board.hpp"
+#include "memo.hpp"
 #include "settings.hpp"
 #include "ui.hpp"
 
@@ -28,6 +29,7 @@ extern "C" void app_main() {
     if (!asr.init()) {
         ESP_LOGE(TAG, "asr task startup failed");
     }
+    if (!memo::init()) ESP_LOGE(TAG, "memo storage unavailable");
     bsp_display_lock(0);
     ui_start();
     bsp_display_unlock();

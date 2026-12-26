@@ -43,6 +43,7 @@ public:
 
     std::shared_ptr<Recording> rec;
     size_t write_pos = 0;
+    std::shared_ptr<Recording> finished;
 
     std::shared_ptr<Recording> play_rec;
     size_t play_pos = 0;
@@ -121,14 +122,13 @@ public:
 
     void finish_record() {
         if (s.state != AudioState::Recording) return;
-        std::shared_ptr<Recording> finished = std::move(rec);
+        finished = std::move(rec);
         if (finished) finished->samples = write_pos;
         (void)bsp_extra_codec_dev_stop();
         release_session();
         write_pos = 0;
         s.state = AudioState::Idle;
         if (finished) {
-            s.last_recording = finished;
             s.recorded_ms = finished->duration_ms();
             s.total_ms = finished->duration_ms();
         } else {
@@ -262,7 +262,7 @@ void Audio::set_volume(int volume) {
 
 uint32_t Audio::record_limit_seconds() const {
     const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (largest <= kReserveForAsrBytes + kBytesPerSecond) return 1;
+    if (largest < kReserveForAsrBytes + kBytesPerSecond) return 0;
     size_t seconds = (largest - kReserveForAsrBytes) / kBytesPerSecond;
     if (seconds > kMaxRecordSeconds) seconds = kMaxRecordSeconds;
     return static_cast<uint32_t>(seconds);
@@ -299,8 +299,14 @@ AudioStatus Audio::status() {
     return status_;
 }
 
-void Audio::publish(const AudioStatus &s) {
+std::shared_ptr<Recording> Audio::take_recording() {
     std::lock_guard<std::mutex> lock(mutex_);
+    return std::move(finished_);
+}
+
+void Audio::publish(const AudioStatus &s, std::shared_ptr<Recording> finished) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (s.recording_id != status_.recording_id) finished_ = std::move(finished);
     status_ = s;
 }
 
@@ -316,11 +322,12 @@ void Audio::run(void *arg) {
         ESP_LOGI(TAG, "audio ready");
     }
 
+    self->publish(e.s);
     while (true) {
         Command *cmd = nullptr;
-        const TickType_t wait =
-            e.s.state == AudioState::Idle ? pdMS_TO_TICKS(50) : 0;
+        const TickType_t wait = e.s.state == AudioState::Idle ? portMAX_DELAY : 0;
         if (xQueueReceive(self->queue_, &cmd, wait) == pdTRUE && cmd) {
+            if (cmd->op == Command::Op::Play) e.volume = self->requested_volume_.load();
             switch (cmd->op) {
                 case Command::Op::StartRecord:
                     e.start_record(cmd->limit_s);
@@ -351,7 +358,7 @@ void Audio::run(void *arg) {
         } else if (e.s.state == AudioState::Playing) {
             e.play_step();
         }
-        self->publish(e.s);
+        self->publish(e.s, std::move(e.finished));
     }
 }
 
