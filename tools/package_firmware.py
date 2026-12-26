@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shutil
+import zipfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -60,10 +61,20 @@ if idf:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(idf / filename, dest)
 
-# 5. Checksums.
+# 4b. Bundle the license tree into a single zip. GitHub release asset names
+# must be unique, and the tree contains many files called LICENSE / NOTICE,
+# so the release ships the zip instead of the bare files. dist/licenses/ is
+# still kept for the CI artifact.
+license_zip = out / "esp32-touch-asr-licenses.zip"
+with zipfile.ZipFile(license_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+    for path in sorted((out / "licenses").rglob("*")):
+        if path.is_file():
+            zf.write(path, path.relative_to(out))
+
+# 5. Checksums. Cover the top-level release files (licenses are inside the zip).
 (out / "SHA256SUMS").write_text("".join(
-    f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(out)}\n"
-    for path in sorted(out.rglob("*")) if path.is_file() and path.name != "SHA256SUMS"
+    f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
+    for path in sorted(out.iterdir()) if path.is_file() and path.name != "SHA256SUMS"
 ))
 
 # 6. Print the flash offsets for the release body.

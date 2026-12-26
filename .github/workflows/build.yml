@@ -76,8 +76,21 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/*
-            dist/licenses/**
+            dist/esp32-touch-asr-factory.bin
+            dist/esp32-touch-asr.bin
+            dist/bootloader.bin
+            dist/partition-table.bin
+            dist/flasher_args.json
+            dist/flash_args
+            dist/FLASHING.md
+            dist/LICENSE
+            dist/NOTICE
+            dist/THIRD_PARTY.md
+            dist/THIRD_PARTY_FONTS.md
+            dist/sdkconfig
+            dist/partitions.csv
+            dist/SHA256SUMS
+            dist/esp32-touch-asr-licenses.zip
           body: |
             Factory firmware for Waveshare ESP32-S3-Touch-AMOLED-2.06 (offline
             voice note with LingASR local recognition).
@@ -90,4 +103,5 @@ jobs:
             The ASR resources (model / frontend / tokens / decoder) are merged
             into the factory image via `esptool merge_bin --fill-flash-size 16MB`
             and the release includes `SHA256SUMS` plus the full license set
-            (LingASR Preview License 1.0, OFL 1.1 font, component notices).
+            inside `esp32-touch-asr-licenses.zip` (LingASR Preview License 1.0,
+            OFL 1.1 font, component notices).
