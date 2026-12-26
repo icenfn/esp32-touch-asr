@@ -1,0 +1,91 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container:
+      image: espressif/idf:v5.5.6
+    steps:
+      - name: Check out repository
+        shell: bash
+        run: |
+          # actions/checkout needs a git binary the container has; make the
+          # (root-owned) checkout safe first.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/checkout@v4
+
+      - name: Build firmware
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          idf.py set-target esp32s3
+          idf.py build
+
+      - name: Assemble single flashable factory image
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          cd build
+          # Single flashable image: bootloader + partitions + app + the four
+          # ASR asset partitions, padded to the full 16 MB flash.
+          esptool.py --chip esp32s3 merge_bin -o ../esp32-touch-asr-factory.bin \
+            --fill-flash-size 16MB @flash_args
+          cd ..
+          mkdir -p dist
+          cp esp32-touch-asr-factory.bin dist/
+          cp build/bootloader/bootloader.bin dist/
+          cp build/partition_table/partition-table.bin dist/
+          cp build/esp32-touch-asr.bin dist/
+          sha256sum dist/* > dist/SHA256SUMS
+
+      - name: Package licenses and checksums
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          python tools/package_firmware.py
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: esp32-touch-asr-firmware-${{ github.sha }}
+          path: |
+            dist/
+            build/log/
+            build/config/sdkconfig.h
+            build/esp32-touch-asr.map
+            dependencies.lock
+          retention-days: 30
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          body: |
+            Factory firmware for Waveshare ESP32-S3-Touch-AMOLED-2.06 (offline
+            voice note with LingASR local recognition).
+
+            Flash the single image at offset 0:
+            ```
+            esptool.py --chip esp32s3 write_flash 0 esp32-touch-asr-factory.bin
+            ```
+
+            The ASR resources (model / frontend / tokens / decoder) are merged
+            into the factory image via `esptool merge_bin --fill-flash-size 16MB`
+            and the release includes `SHA256SUMS` plus the full license set
+            (LingASR Preview License 1.0, OFL 1.1 font, component notices).

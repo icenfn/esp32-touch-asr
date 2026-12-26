@@ -1,0 +1,39 @@
+# NOTICE — esp32-touch-asr
+
+Application code (`main/`, `tools/`, this notice, the README and the workflow)
+is licensed under the MIT license in [`LICENSE`](LICENSE).
+
+## Vendored and integrated third-party components
+
+See [`THIRD_PARTY.md`](THIRD_PARTY.md) for the full component, build-dependency
+and LingASR notices. The complete texts of the retained upstream component
+`LICENSE` files are kept in the respective component directories.
+
+## LingASR Preview core resources
+
+`assets/asr/` (model.bin, frontend.bin, tokens.bin, decoder.bin) and
+`components/lingasr/` core resources are governed by the
+[LingASR Preview License 1.0](assets/asr/LICENSE.md), dated 2026-11-24.
+The license grants free, non-commercial, non-exclusive use for personal
+projects, education and research, and internal company development, evaluation,
+prototyping and technical demos; commercial use and redistribution require
+written authorization and the license's redistribution conditions (full license
+text, version number, third-party statement, clear statement that the core
+resources are not open source and are not sold).
+
+The core resources include ESP-NN and ESP-DSP by Espressif Systems
+(Apache-2.0) and WebRTC VAD with its signal-processing dependencies; the
+Chinese decoder dictionary data is MIT (see `assets/asr/NOTICE`).
+
+## Bundled UI font
+
+Generated Noto Sans CJK SC LVGL font subsets are distributed under the SIL
+Open Font License 1.1, not MIT. See [`THIRD_PARTY_FONTS.md`](THIRD_PARTY_FONTS.md)
+and `licenses/NotoSansCJKsc-OFL.txt`.
+
+## Palette and preview
+
+`docs/preview.png` is a generated design mockup of the device
+(housing, status bar, record page). It is a design illustration, **not** a
+photograph of a real device, and it does not contain any real hardware or
+user data.

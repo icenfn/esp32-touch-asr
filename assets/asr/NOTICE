@@ -1,0 +1,6 @@
+Chinese dictionary data attribution
+
+The Chinese decoder dictionary uses word frequency, segmentation and pronunciation
+data derived from jieba (Sun Junyi) and pypinyin (mozillazg and contributors), MIT.
+LingTTS and LingASR select, correct and convert these data for binary deployment.
+See licenses/chinese-dictionary-MIT.txt for the original copyright and license texts.

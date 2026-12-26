@@ -1,0 +1,7 @@
+LingASR. Copyright (c) 2026 LingCoreX / 瓴枢智云（上海）科技有限公司.
+Public headers and component integration: MIT.
+ASR library: LingASR Preview License 1.0.
+The library includes ESP-NN and ESP-DSP by Espressif Systems (Apache-2.0),
+and WebRTC VAD with its signal-processing dependencies.
+See licenses/esp-nn.txt, licenses/esp-dsp.txt and licenses/webrtc-vad.txt.
+LingTTS and font notices belong to their corresponding components/resources.
