@@ -75,7 +75,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: |
+            dist/*
+            dist/licenses/**
           body: |
             Factory firmware for Waveshare ESP32-S3-Touch-AMOLED-2.06 (offline
             voice note with LingASR local recognition).

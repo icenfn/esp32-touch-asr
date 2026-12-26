@@ -37,11 +37,11 @@
 
 ## 云端构建、下载、烧录
 
-**不需要、也不要在本地编译。** 推送代码或在 GitHub **Actions → Firmware → Run workflow** 触发：
+**不需要、也不要在本地编译。** 推送代码或在 GitHub **Actions → build → Run workflow** 触发；打 `v*` tag 则自动发布 [Release](https://github.com/icenfn/esp32-touch-asr/releases/latest)：
 
 1. 在 GitHub Runner 用 `espressif/idf:v5.5.6` 容器执行 `idf.py set-target esp32s3` 和 `build`。
 2. 用 `esptool merge_bin --fill-flash-size 16MB` 合并 bootloader + 分区表 + 应用 + 四个 ASR 资源分区为单个工厂镜像，并打包许可证与校验和。
-3. 在成功的运行中下载 artifact，固件位于 `dist/`。
+3. 从 [Release](https://github.com/icenfn/esp32-touch-asr/releases/latest) 直接下载 `esp32-touch-asr-factory.bin`、`SHA256SUMS` 与 `licenses/` 许可证包；也可在成功的 Action 运行中下载 artifact，固件位于 `dist/`。
 4. 按 [FLASHING.md](docs/FLASHING.md) 在本地**只烧录**；不调用任何本地构建命令。
 
 ## 代码结构
