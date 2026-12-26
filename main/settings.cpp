@@ -22,6 +22,7 @@ void SettingsStore::sanitize() {
     s.screen_timeout_s = std::clamp<int32_t>(s.screen_timeout_s, 5, 30);
     s.vibration_enabled = s.vibration_enabled ? 1 : 0;
     s.vibration_ms = std::clamp<int32_t>(s.vibration_ms, 10, 500);
+    s.wake_method = std::clamp<int32_t>(s.wake_method, kWakeTap, kWakePwr);
 }
 
 bool SettingsStore::init() {
@@ -40,10 +41,14 @@ bool SettingsStore::init() {
     if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
         return false;  // namespace does not exist yet: defaults are fine
     }
+    // `loaded` is value-initialized with the struct defaults, so blobs written
+    // by older firmware (shorter than the current struct) keep defaults for
+    // the fields appended since then.
     Settings loaded{};
     size_t size = sizeof(loaded);
     bool ok = false;
-    if (nvs_get_blob(h, KEY, &loaded, &size) == ESP_OK && size == sizeof(loaded)) {
+    if (nvs_get_blob(h, KEY, &loaded, &size) == ESP_OK && size >= sizeof(int32_t) &&
+        size <= sizeof(loaded)) {
         s = loaded;
         sanitize();
         ok = true;

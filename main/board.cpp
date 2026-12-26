@@ -5,6 +5,8 @@
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -19,11 +21,16 @@ constexpr const char *TAG = "board";
 constexpr uint8_t kPmuAddr = 0x34;
 constexpr uint8_t kRtcAddr = 0x51;
 constexpr gpio_num_t kVibrationGpio = GPIO_NUM_18;
+constexpr gpio_num_t kBootGpio = GPIO_NUM_0;  // BOOT side button, active low
+constexpr int kBootLongPressMs = 500;
+constexpr int kButtonPollMs = 20;
 
 i2c_master_dev_handle_t s_pmu = nullptr;
 i2c_master_dev_handle_t s_rtc = nullptr;
 bool s_clock_valid = false;
 esp_timer_handle_t s_vib_timer = nullptr;
+ButtonEvents s_btn_events{};
+TaskHandle_t s_btn_task = nullptr;
 
 bool read_reg(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t *out, size_t n) {
     return dev && i2c_master_transmit_receive(dev, &reg, 1, out, n, 60) == ESP_OK;
@@ -59,6 +66,15 @@ void configure_pmu() {
     if (read_reg(s_pmu, 0x69, &led, 1)) {
         (void)write_reg(s_pmu, 0x69, static_cast<uint8_t>((led & 0xF9) | 0x01));
     }
+
+    // PWR side button: PKEY positive-edge (press) event, latched in INTSTS2
+    // (0x49, bit0). The PMU IRQ line is not wired to the ESP32, so the event
+    // is polled over I2C. Enable the event in INTEN2 (0x41) and clear stale
+    // status bits from boot.
+    (void)update_reg(s_pmu, 0x41, 0x01, 0x01);
+    (void)write_reg(s_pmu, 0x48, 0xFF);
+    (void)write_reg(s_pmu, 0x49, 0xFF);
+    (void)write_reg(s_pmu, 0x4A, 0xFF);
 }
 
 int bcd(uint8_t v) { return (v >> 4) * 10 + (v & 0x0F); }
@@ -129,6 +145,16 @@ void init() {
     vib_args.callback = vib_timeout;
     vib_args.name = "vib";
     if (esp_timer_create(&vib_args, &s_vib_timer) != ESP_OK) s_vib_timer = nullptr;
+
+    // BOOT side button on GPIO0, active low. Keep the internal pull-up on so
+    // the line stays high when the button is not pressed.
+    gpio_config_t boot_io{};
+    boot_io.pin_bit_mask = 1ULL << static_cast<int>(kBootGpio);
+    boot_io.mode = GPIO_MODE_INPUT;
+    boot_io.pull_up_en = GPIO_PULLUP_ENABLE;
+    boot_io.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    boot_io.intr_type = GPIO_INTR_DISABLE;
+    if (gpio_config(&boot_io) != ESP_OK) ESP_LOGW(TAG, "BOOT gpio config failed");
 
     if (bsp_i2c_init() != ESP_OK) {
         ESP_LOGE(TAG, "I2C init failed");
@@ -212,6 +238,109 @@ bool shutdown_device() {
     uint8_t ctrl = 0;
     if (!read_reg(s_pmu, 0x10, &ctrl, 1)) return false;
     return write_reg(s_pmu, 0x10, static_cast<uint8_t>(ctrl | 0x01));
+}
+
+namespace {
+
+void dispatch_boot_press() {
+    if (s_btn_events.on_boot_press) {
+        bsp_display_lock(0);
+        s_btn_events.on_boot_press();
+        bsp_display_unlock();
+    }
+}
+
+void dispatch_boot_long_press() {
+    if (s_btn_events.on_boot_long_press) {
+        bsp_display_lock(0);
+        s_btn_events.on_boot_long_press();
+        bsp_display_unlock();
+    }
+}
+
+void dispatch_boot_release() {
+    if (s_btn_events.on_boot_release) {
+        bsp_display_lock(0);
+        s_btn_events.on_boot_release();
+        bsp_display_unlock();
+    }
+}
+
+void dispatch_pwr_press() {
+    if (s_btn_events.on_pwr_press) {
+        bsp_display_lock(0);
+        s_btn_events.on_pwr_press();
+        bsp_display_unlock();
+    }
+}
+
+void button_task(void *) {
+    // raw == true means BOOT is released (GPIO0 high).
+    bool raw_stable = true;
+    bool last_raw = true;
+    int same_count = 0;
+    bool boot_pressed = false;
+    bool boot_long_fired = false;
+    int held_ms = 0;
+    int pwr_div = 0;
+
+    while (true) {
+        const bool raw = gpio_get_level(kBootGpio) != 0;
+        if (raw == last_raw) {
+            if (same_count < 4) ++same_count;
+        } else {
+            last_raw = raw;
+            same_count = 0;
+        }
+        // Require ~40 ms of stable level to reject contact bounce.
+        if (same_count >= 2 && raw != raw_stable) {
+            raw_stable = raw;
+            if (!raw_stable) {
+                boot_pressed = true;
+                boot_long_fired = false;
+                held_ms = 0;
+                dispatch_boot_press();
+            } else if (boot_pressed) {
+                boot_pressed = false;
+                dispatch_boot_release();
+            }
+        }
+        if (boot_pressed && !boot_long_fired) {
+            held_ms += kButtonPollMs;
+            if (held_ms >= kBootLongPressMs) {
+                boot_long_fired = true;
+                dispatch_boot_long_press();
+            }
+        }
+
+        // Poll the AXP2101 PKEY press event about every 60 ms (I2C traffic
+        // stays off the 20 ms GPIO0 debounce path).
+        if (++pwr_div >= 3) {
+            pwr_div = 0;
+            uint8_t sts = 0;
+            if (read_reg(s_pmu, 0x49, &sts, 1) && (sts & 0x01)) {
+                (void)write_reg(s_pmu, 0x48, 0xFF);
+                (void)write_reg(s_pmu, 0x49, 0xFF);
+                (void)write_reg(s_pmu, 0x4A, 0xFF);
+                dispatch_pwr_press();
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(kButtonPollMs));
+    }
+}
+
+}  // namespace
+
+void set_button_events(const ButtonEvents &events) {
+    s_btn_events = events;
+    if (!s_btn_task) {
+        // Runs after the display has started, so bsp_display_lock() is valid
+        // by the time the task acquires it.
+        if (xTaskCreate(button_task, "board_buttons", 4096, nullptr, 3, &s_btn_task) != pdPASS) {
+            s_btn_task = nullptr;
+            ESP_LOGE(TAG, "button task startup failed");
+        }
+    }
 }
 
 void vibrate(int ms) {

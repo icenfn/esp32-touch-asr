@@ -70,11 +70,13 @@ def rect(x, y, w, h, r, fill=None, outline=None, width=1):
 def text(x, y, s, size, color, anchor="la"):
     d.text(P(x, y), s, font=font(int(size * scale)), fill=color, anchor=anchor)
 
-# status bar: clock left, battery box with fill + percentage right
-text(20, 9, "09:41", 15, WHITE)
-rect(333, 9, 54, 24, 7, outline=MUTED)
-rect(336, 12, 36, 18, 4, fill=ACCENT)
-d.text(P(360, 21), "86", font=font(int(11 * scale)), fill=WHITE, anchor="mm")
+# status bar: clock left, battery box with fill + percentage right,
+# in the rounded-corner safe area (14 left / 36 right / 9 top)
+text(14, 9, "09:41", 15, WHITE)
+rect(320, 9, 54, 24, 7, outline=MUTED)
+rect(323, 12, 36, 18, 4, fill=ACCENT)
+d.text(P(341, 21), "86", font=font(int(11 * scale)), fill=WHITE, anchor="mm")
+rect(372, 17, 2, 10, 1, fill=MUTED)
 # title
 text(20, 50, "语音速记", 22, WHITE)
 text(20, 87, "LingASR 离线识别，录音仅驻留内存", 12, MUTED)
@@ -106,7 +108,7 @@ for i, line in enumerate(
     [
         "长按录音 · 松手识别 · 本地回放",
         "录音只驻留内存，不写存储卡",
-        "设置 / 亮度 / 振动反馈掉电保存",
+        "设置 / 亮度 / 振动 / 息屏唤醒方式掉电保存",
     ]
 ):
     d.text((tx + 2, ty + 140 + i * 34), "· " + line, font=font(16), fill=ACCENT)

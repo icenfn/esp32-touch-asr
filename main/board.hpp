@@ -3,9 +3,22 @@
 namespace app {
 namespace board {
 
+// Physical side buttons reported by the board polling task. All callbacks are
+// invoked from that task with the LVGL display lock held.
+struct ButtonEvents {
+    void (*on_boot_press)() = nullptr;       // BOOT (GPIO0) debounced press
+    void (*on_boot_long_press)() = nullptr;  // BOOT still held after ~500 ms
+    void (*on_boot_release)() = nullptr;     // BOOT released
+    void (*on_pwr_press)() = nullptr;        // PWR button (AXP2101 PKEY) pressed
+};
+
 // Initializes AXP2101 PMU rails, PCF85063 RTC, and the vibration motor GPIO.
 // Must be called before the display and audio subsystems.
 void init();
+
+// Starts the side-button polling task once the display/LVGL lock is ready.
+// Calling again only replaces the callback set.
+void set_button_events(const ButtonEvents &events);
 
 int battery_percent();  // -1 when unavailable
 bool charging();

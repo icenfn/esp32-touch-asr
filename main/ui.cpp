@@ -49,6 +49,12 @@ uint32_t toast_until = 0;
 uint32_t seen_audio_rev = UINT32_MAX;
 uint32_t tick_count = 0;
 bool screen_off = false;
+lv_obj_t *wake_catcher = nullptr;  // full-screen touch layer while the screen is off
+lv_point_t wake_press_pt{};
+uint32_t wake_press_tick = 0;
+bool wake_press_ok = false;
+bool boot_owned_press = false;  // BOOT press is showing the press hint
+bool boot_active = false;       // capture was started by BOOT
 
 // Record page widgets and state.
 lv_obj_t *rec_arc = nullptr;
@@ -288,7 +294,7 @@ void show_record_idle() {
     lv_label_set_text(rec_sub, "松手后自动离线识别，无需联网");
 }
 
-void begin_recording() {
+void begin_recording(bool vibrate_first = true) {
     if (page != Page::Record || rec_active || !rec_button) return;
     rec_pressed_short = false;
     const AudioStatus s = audio.status();
@@ -306,7 +312,9 @@ void begin_recording() {
     record_start_id = s.recording_id;
     rec_limit_ms = limit_s * 1000;
     rec_notice_rev = s.revision;
-    if (settings.s.vibration_enabled) board::vibrate(settings.s.vibration_ms);
+    if (vibrate_first && settings.s.vibration_enabled) {
+        board::vibrate(settings.s.vibration_ms);
+    }
     if (!audio.start_record(limit_s)) {
         show_record_idle();
         show_toast("音频任务忙，请稍后再试");
@@ -338,6 +346,100 @@ void end_press() {
         show_record_idle();
         show_toast("长按按钮开始录音");
     }
+}
+
+void destroy_wake_catcher() {
+    if (wake_catcher) {
+        lv_obj_delete(wake_catcher);
+        wake_catcher = nullptr;
+    }
+}
+
+void wake_screen() {
+    destroy_wake_catcher();
+    if (!screen_off) return;
+    screen_off = false;
+    lv_display_trigger_activity(nullptr);
+    (void)bsp_display_brightness_set(settings.s.brightness);
+}
+
+void enter_screen_off() {
+    if (screen_off) return;
+    screen_off = true;
+    (void)bsp_display_brightness_set(0);
+    if (wake_catcher) return;
+
+    // While dimmed off, a transparent full-screen layer swallows touches so
+    // widgets underneath cannot be activated in the dark, and evaluates the
+    // configured wake gesture (tap or upward swipe). PWR wake is handled by
+    // the board button task.
+    lv_obj_t *c = lv_obj_create(lv_layer_top());
+    make_plain(c);
+    lv_obj_set_pos(c, 0, 0);
+    lv_obj_set_size(c, BSP_LCD_H_RES, BSP_LCD_V_RES);
+    lv_obj_set_style_radius(c, 0, 0);
+    lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(c, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    wake_catcher = c;
+
+    bind_event(c, LV_EVENT_PRESSED, [](lv_event_t *) {
+        lv_indev_t *indev = lv_indev_active();
+        if (indev) lv_indev_get_point(indev, &wake_press_pt);
+        wake_press_tick = lv_tick_get();
+        wake_press_ok = indev != nullptr;
+    });
+    bind_event(c, LV_EVENT_RELEASED, [](lv_event_t *) {
+        if (!wake_press_ok) return;
+        wake_press_ok = false;
+        lv_indev_t *indev = lv_indev_active();
+        if (!indev) return;
+        lv_point_t p{};
+        lv_indev_get_point(indev, &p);
+        const int dx = p.x - wake_press_pt.x;
+        const int dy = p.y - wake_press_pt.y;
+        const uint32_t dt = lv_tick_elaps(wake_press_tick);
+        bool wake = false;
+        if (settings.s.wake_method == kWakeTap) {
+            wake = dt <= 450 && std::abs(dx) <= 30 && std::abs(dy) <= 30;
+        } else if (settings.s.wake_method == kWakeSwipeUp) {
+            wake = dy <= -50 && std::abs(dx) <= 120;
+        }
+        if (wake) wake_screen();
+    });
+    bind_event(c, LV_EVENT_PRESS_LOST, [](lv_event_t *) { wake_press_ok = false; });
+}
+
+// Physical buttons (invoked from the board polling task with the display lock
+// held): BOOT mirrors the on-screen record button and vibrates immediately on
+// press; PWR wakes the screen only when it is the configured wake method.
+void ui_boot_press() {
+    if (screen_off) wake_screen();
+    if (page != Page::Record || !rec_button || rec_active || rec_pressed_short) return;
+    boot_owned_press = true;
+    rec_pressed_short = true;
+    lv_obj_set_style_text_color(rec_hint, lv_color_hex(kAccent), 0);
+    lv_label_set_text(rec_hint, "继续按住…");
+    lv_label_set_text(rec_sub, "按住约半秒开始录音");
+    if (settings.s.vibration_enabled) board::vibrate(settings.s.vibration_ms);
+}
+
+void ui_boot_long_press() {
+    if (!boot_owned_press) return;
+    boot_owned_press = false;
+    if (page != Page::Record || rec_active || !rec_button) return;
+    boot_active = true;
+    begin_recording(false);  // already vibrated at the moment of press
+}
+
+void ui_boot_release() {
+    const bool owned = boot_owned_press || boot_active;
+    boot_owned_press = false;
+    boot_active = false;
+    if (owned && page == Page::Record) end_press();
+}
+
+void ui_pwr_press() {
+    if (screen_off && settings.s.wake_method == kWakePwr) wake_screen();
 }
 
 void build_record_page() {
@@ -449,6 +551,8 @@ void build_record_page() {
     lv_obj_center(sl);
     bind_event(settings_btn, LV_EVENT_CLICKED, [](lv_event_t *) { open_settings_page(); });
 
+    // Record button long-press (LVGL) and the BOOT side button long-press both
+    // map to the same capture flow; the BOOT path starts the vibration first.
     bind_event(rec_button, LV_EVENT_PRESSED, [](lv_event_t *) {
         if (rec_active || rec_pressed_short) return;
         rec_pressed_short = true;
@@ -1105,7 +1209,59 @@ void build_settings_page() {
                        }
                    });
 
-    lv_obj_t *note = make_label(settings_scroll, "长按录音时会短振提示，息屏后触摸即可唤醒。",
+    make_section_label(settings_scroll, "屏幕唤醒");
+    lv_obj_t *wake_card = make_group_card(settings_scroll);
+    lv_obj_t *wm_head = lv_obj_create(wake_card);
+    make_plain(wm_head);
+    lv_obj_set_size(wm_head, LV_PCT(100), 24);
+    lv_obj_t *wm_label = make_label(wm_head, "唤醒方式", kWhite, font_sc_16());
+    lv_obj_set_pos(wm_label, 0, 0);
+    lv_obj_t *wm_value = make_label(wm_head, "", kAccent, font_sc_16());
+    lv_obj_align(wm_value, LV_ALIGN_TOP_RIGHT, 0, 0);
+    lv_obj_t *wm_row = lv_obj_create(wake_card);
+    make_plain(wm_row);
+    lv_obj_set_size(wm_row, LV_PCT(100), 44);
+    lv_obj_set_flex_flow(wm_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(wm_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(wm_row, 8, 0);
+
+    const char *wake_labels[] = {"点击屏幕", "向上滑动", "电源键"};
+    auto wake_refresh = [wm_row, wm_value] {
+        const int cur = std::clamp<int32_t>(settings.s.wake_method, kWakeTap, kWakePwr);
+        lv_label_set_text(wm_value, wake_labels[cur]);
+        uint32_t idx = 0;
+        lv_obj_t *child = lv_obj_get_child(wm_row, idx);
+        while (child) {
+            const bool selected = static_cast<int>(idx) == cur;
+            lv_obj_set_style_bg_color(child, lv_color_hex(selected ? kAccent : kHigh), 0);
+            lv_obj_set_style_bg_opa(child, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_color(
+                child, lv_color_hex(selected ? kAccent : kOutline), 0);
+            lv_obj_set_style_text_color(child, lv_color_hex(selected ? kOnAccent : kWhite), 0);
+            child = lv_obj_get_child(wm_row, ++idx);
+        }
+    };
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t *opt = lv_obj_create(wm_row);
+        make_plain(opt);
+        lv_obj_set_flex_grow(opt, 1);
+        lv_obj_set_height(opt, 44);
+        set_fill(opt, kHigh, 14);
+        lv_obj_set_style_border_width(opt, 1, 0);
+        lv_obj_set_style_border_color(opt, lv_color_hex(kOutline), 0);
+        lv_obj_add_flag(opt, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *ol = make_label(opt, wake_labels[i], kWhite, font_sc_14());
+        lv_obj_center(ol);
+        bind_event(opt, LV_EVENT_CLICKED, [i, wake_refresh] {
+            settings.s.wake_method = i;
+            save_settings();
+            wake_refresh();
+        });
+    }
+    wake_refresh();
+
+    lv_obj_t *note = make_label(settings_scroll,
+                                "长按录音时会短振提示；息屏后按所选方式唤醒，BOOT 长按录音。",
                                 kMuted, font_sc_14());
     lv_obj_set_width(note, LV_PCT(100));
     lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
@@ -1121,6 +1277,8 @@ void open_record_page() {
     rec_active = false;
     rec_stop_requested = false;
     rec_pressed_short = false;
+    boot_owned_press = false;
+    boot_active = false;
     close_modal();
     reset_page_pointers();
     lv_obj_clean(body);
@@ -1134,6 +1292,8 @@ void open_result_page(std::shared_ptr<Recording> rec) {
     rec_active = false;
     rec_stop_requested = false;
     rec_pressed_short = false;
+    boot_owned_press = false;
+    boot_active = false;
     reset_page_pointers();
     lv_obj_clean(body);
     current_rec = std::move(rec);
@@ -1152,6 +1312,8 @@ void open_settings_page() {
     rec_active = false;
     rec_stop_requested = false;
     rec_pressed_short = false;
+    boot_owned_press = false;
+    boot_active = false;
     reset_page_pointers();
     lv_obj_clean(body);
     build_settings_page();
@@ -1210,13 +1372,10 @@ void on_tick(lv_timer_t *) {
         static_cast<uint32_t>(std::clamp<int32_t>(settings.s.screen_timeout_s, 5, 30)) * 1000u;
     if (!screen_off) {
         if (!keep_awake && lv_display_get_inactive_time(nullptr) >= timeout_ms) {
-            screen_off = true;
-            (void)bsp_display_brightness_set(0);
+            enter_screen_off();
         }
-    } else if (keep_awake || lv_display_get_inactive_time(nullptr) < 200) {
-        screen_off = false;
-        lv_display_trigger_activity(nullptr);
-        (void)bsp_display_brightness_set(settings.s.brightness);
+    } else if (keep_awake) {
+        wake_screen();
     }
 }
 
@@ -1234,18 +1393,29 @@ void ui_start() {
         lv_indev_set_long_press_time(indev, 500);
     }
 
+    {
+        board::ButtonEvents events;
+        events.on_boot_press = [] { ui_boot_press(); };
+        events.on_boot_long_press = [] { ui_boot_long_press(); };
+        events.on_boot_release = [] { ui_boot_release(); };
+        events.on_pwr_press = [] { ui_pwr_press(); };
+        board::set_button_events(events);
+    }
+
     // Unified status bar: clock on the left, charge symbol (when charging) and
-    // a drawn battery icon with percentage on the right.
+    // a drawn battery icon with percentage on the right. All status-bar widgets
+    // are inset so they stay inside the rounded-corner safe area (16 px left /
+    // 36 px right / 9 px top) of the 410x502 panel.
     clock_label = make_label(screen, "--:--", kWhite, &lv_font_montserrat_20);
-    lv_obj_set_pos(clock_label, 20, 9);
+    lv_obj_set_pos(clock_label, 14, 9);
 
     charge_icon = make_label(screen, LV_SYMBOL_CHARGE, kAccent, &lv_font_montserrat_16);
-    lv_obj_set_pos(charge_icon, 308, 11);
+    lv_obj_set_pos(charge_icon, 298, 11);
     lv_obj_add_flag(charge_icon, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *battery = lv_obj_create(screen);
     make_plain(battery);
-    lv_obj_set_pos(battery, 333, 9);
+    lv_obj_set_pos(battery, 320, 9);
     lv_obj_set_size(battery, 54, 24);
     lv_obj_set_style_radius(battery, 7, 0);
     lv_obj_set_style_border_width(battery, 1, 0);
@@ -1263,8 +1433,8 @@ void ui_start() {
 
     lv_obj_t *tip = lv_obj_create(screen);
     make_plain(tip);
-    lv_obj_set_pos(tip, 387, 16);
-    lv_obj_set_size(tip, 3, 10);
+    lv_obj_set_pos(tip, 372, 17);
+    lv_obj_set_size(tip, 2, 10);
     set_fill(tip, kMuted, 2);
 
     body = lv_obj_create(screen);
