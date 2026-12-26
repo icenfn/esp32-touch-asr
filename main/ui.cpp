@@ -1225,7 +1225,7 @@ void build_settings_page() {
     lv_obj_set_flex_align(wm_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(wm_row, 8, 0);
 
-    const char *wake_labels[] = {"点击屏幕", "向上滑动", "电源键"};
+    static const char *const wake_labels[] = {"点击屏幕", "向上滑动", "电源键"};
     auto wake_refresh = [wm_row, wm_value] {
         const int cur = std::clamp<int32_t>(settings.s.wake_method, kWakeTap, kWakePwr);
         lv_label_set_text(wm_value, wake_labels[cur]);
@@ -1252,7 +1252,7 @@ void build_settings_page() {
         lv_obj_add_flag(opt, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_t *ol = make_label(opt, wake_labels[i], kWhite, font_sc_14());
         lv_obj_center(ol);
-        bind_event(opt, LV_EVENT_CLICKED, [i, wake_refresh] {
+        bind_event(opt, LV_EVENT_CLICKED, [i, wake_refresh](lv_event_t *) {
             settings.s.wake_method = i;
             save_settings();
             wake_refresh();
