@@ -3,6 +3,7 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_io_additions.h"
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_check.h"
 #include "esp_vfs_fat.h"
@@ -740,6 +741,19 @@ lv_display_t *bsp_display_start(void)
         }};
     cfg.lvgl_port_cfg.task_stack = 10240;
     cfg.lvgl_port_cfg.task_affinity = 0;  // ASR runs on core 1
+    // Keep both DMA buffers, leaving internal RAM for LVGL, I2S and task stacks.
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+    const size_t free_bytes = heap_caps_get_free_size(caps);
+    const size_t largest = heap_caps_get_largest_free_block(caps);
+    const size_t reserve = 96 * 1024;
+    size_t budget = free_bytes > reserve ? free_bytes - reserve : 0;
+    if (budget > largest) budget = largest;
+    const size_t row_pair = 2 * BSP_LCD_H_RES * (BSP_LCD_BITS_PER_PIXEL / 8);
+    size_t rows = (budget / row_pair) & ~(size_t)1;
+    if (rows < 16) rows = 16;
+    if (rows * BSP_LCD_H_RES < cfg.buffer_size) cfg.buffer_size = rows * BSP_LCD_H_RES;
+    ESP_LOGI(TAG, "display: 2 x %u rows, DMA free/largest=%zu/%zu",
+             (unsigned)(cfg.buffer_size / BSP_LCD_H_RES), free_bytes, largest);
     return bsp_display_start_with_config(&cfg);
 }
 

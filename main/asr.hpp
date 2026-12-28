@@ -37,7 +37,7 @@ public:
 private:
     static void run(void *arg);
     static bool cancel_cb(void *userdata);
-    bool ensure_engine();
+    lingasr_status_t ensure_engine();
     void process(uint32_t id, const std::shared_ptr<Recording> &rec);
     void publish_done(uint32_t id, const std::string &text);
     void publish_error(uint32_t id, const std::string &error);
@@ -50,7 +50,7 @@ private:
     std::atomic<uint32_t> current_job_{0};
     std::atomic<uint32_t> job_counter_{0};
     lingasr_engine_t *engine_ = nullptr;
-    int engine_error_ = 0;
+    bool tried_dual_core_ = false;
 };
 
 extern Asr asr;

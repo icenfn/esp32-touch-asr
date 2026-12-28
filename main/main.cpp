@@ -17,17 +17,17 @@ extern "C" void app_main() {
     static const char *TAG = "app";
     settings.init();
     board::init();
+    // Allocate the recognizer's contiguous workspace before display DMA,
+    // I2S, memo caches and the first recording fragment the heaps.
+    if (!asr.init()) {
+        ESP_LOGE(TAG, "asr task startup failed");
+    }
     if (bsp_display_start() == nullptr) {
         ESP_LOGE(TAG, "display initialization failed");
         return;
     }
-    // Audio / ASR failures must not block the UI: both modules report their
-    // state through their status structures and the UI shows a notice.
     if (!audio.init()) {
         ESP_LOGE(TAG, "audio task startup failed");
-    }
-    if (!asr.init()) {
-        ESP_LOGE(TAG, "asr task startup failed");
     }
     if (!memo::init()) ESP_LOGE(TAG, "memo storage unavailable");
     bsp_display_lock(0);

@@ -18,6 +18,8 @@ for name in ('sdkconfig', 'partitions.csv', 'README.md'):
 
 config = set((dist / 'sdkconfig').read_text().splitlines())
 for setting in ('CONFIG_PM_ENABLE=y', 'CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_HEIGHT=40',
+                'CONFIG_SPIRAM_USE_MALLOC=y', 'CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=256',
+                'CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536', 'CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM=y',
                 'CONFIG_LV_DEF_REFR_PERIOD=20', 'CONFIG_LV_USE_TEXTAREA=y', 'CONFIG_LV_USE_BUTTONMATRIX=y'):
     assert setting in config, f'Build did not enable {setting}'
 

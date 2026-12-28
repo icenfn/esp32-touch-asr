@@ -1453,15 +1453,16 @@ void ui_start() {
     board::set_button_events({ui_boot_press, ui_boot_long_press, ui_boot_release, ui_pwr_press});
 
     clock_label = make_label(screen, "--:--", kWhite, &lv_font_montserrat_20);
-    lv_obj_set_pos(clock_label, 14, 9);
+    lv_obj_align(clock_label, LV_ALIGN_TOP_MID, 0, 9);
 
+    constexpr int battery_x = BSP_LCD_H_RES - 60 - 54;
     charge_icon = make_label(screen, LV_SYMBOL_CHARGE, kAccent, &lv_font_montserrat_16);
-    lv_obj_set_pos(charge_icon, 298, 11);
+    lv_obj_set_pos(charge_icon, battery_x - 22, 11);
     lv_obj_add_flag(charge_icon, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *battery = lv_obj_create(screen);
     make_plain(battery);
-    lv_obj_set_pos(battery, 320, 9);
+    lv_obj_set_pos(battery, battery_x, 9);
     lv_obj_set_size(battery, 54, 24);
     lv_obj_set_style_radius(battery, 7, 0);
     lv_obj_set_style_border_width(battery, 1, 0);
@@ -1479,7 +1480,7 @@ void ui_start() {
 
     lv_obj_t *tip = lv_obj_create(screen);
     make_plain(tip);
-    lv_obj_set_pos(tip, 372, 17);
+    lv_obj_set_pos(tip, battery_x + 52, 17);
     lv_obj_set_size(tip, 2, 10);
     set_fill(tip, kMuted, 2);
 

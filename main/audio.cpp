@@ -21,10 +21,23 @@ Audio audio;
 
 namespace {
 constexpr const char *TAG = "audio";
-constexpr size_t kReserveForAsrBytes = 768 * 1024;
+constexpr uint32_t kPcmCaps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+constexpr size_t kRuntimeHeadroom = 256 * 1024;
 constexpr size_t kBytesPerSecond = kAudioSampleRate * sizeof(int16_t);
 constexpr uint32_t kMaxRecordSeconds = 30;
 constexpr size_t kFramesPerRead = 320;  // 20 ms at 16 kHz
+
+constexpr uint32_t recording_seconds(size_t available, size_t largest) {
+    if (available <= kRuntimeHeadroom) return 0;
+    const size_t budget = std::min(available - kRuntimeHeadroom, largest);
+    return std::min<size_t>(kMaxRecordSeconds, budget / kBytesPerSecond);
+}
+
+static_assert(recording_seconds(0, 0) == 0);
+static_assert(recording_seconds(kRuntimeHeadroom + 31999, 64000) == 0);
+static_assert(recording_seconds(kRuntimeHeadroom + 32000, 64000) == 1);
+static_assert(recording_seconds(2 * 1024 * 1024, 256000) == 8);
+static_assert(recording_seconds(2 * 1024 * 1024, 1024000) == 30);
 
 class Engine {
 public:
@@ -65,8 +78,7 @@ public:
     void start_record(uint32_t limit_s) {
         limit_s = std::clamp<uint32_t>(limit_s, 1, kMaxRecordSeconds);
         const size_t cap = static_cast<size_t>(limit_s) * kAudioSampleRate;
-        auto *pcm = static_cast<int16_t *>(
-            heap_caps_malloc(cap * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        auto *pcm = static_cast<int16_t *>(heap_caps_malloc(cap * sizeof(int16_t), kPcmCaps));
         if (!pcm) {
             message("内存不足，无法开始录音");
             return;
@@ -101,22 +113,24 @@ public:
 
     void finish_record() {
         if (s.state != AudioState::Recording) return;
-        finished = std::move(rec);
-        if (finished) finished->samples = write_pos;
         (void)bsp_extra_codec_dev_stop();
         release_session();
+        // Trim before publishing the PCM to playback or ASR. If resizing fails,
+        // the original allocation still contains the complete recording.
+        if (write_pos && write_pos < rec->capacity) {
+            if (auto *pcm = heap_caps_realloc(rec->pcm, write_pos * sizeof(int16_t), kPcmCaps)) {
+                rec->pcm = static_cast<int16_t *>(pcm);
+                rec->capacity = write_pos;
+            }
+        }
+        rec->samples = write_pos;
+        finished = std::move(rec);
         write_pos = 0;
         s.state = AudioState::Idle;
-        if (finished) {
-            s.recorded_ms = finished->duration_ms();
-            s.total_ms = finished->duration_ms();
-        } else {
-            s.recorded_ms = 0;
-            s.total_ms = 0;
-        }
+        s.recorded_ms = s.total_ms = finished->duration_ms();
         ++s.recording_id;
-        ESP_LOGI(TAG, "recording finished: %lu samples",
-                 static_cast<unsigned long>(finished ? finished->samples : 0));
+        ESP_LOGI(TAG, "recording finished: %zu samples, retained %zu bytes",
+                 finished->samples, finished->capacity * sizeof(int16_t));
     }
 
     void record_step() {
@@ -231,11 +245,7 @@ bool Audio::init() {
 }
 
 uint32_t Audio::record_limit_seconds() const {
-    const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (largest < kReserveForAsrBytes + kBytesPerSecond) return 0;
-    size_t seconds = (largest - kReserveForAsrBytes) / kBytesPerSecond;
-    if (seconds > kMaxRecordSeconds) seconds = kMaxRecordSeconds;
-    return static_cast<uint32_t>(seconds);
+    return recording_seconds(heap_caps_get_free_size(kPcmCaps), heap_caps_get_largest_free_block(kPcmCaps));
 }
 
 bool Audio::start_record(uint32_t limit_s) {

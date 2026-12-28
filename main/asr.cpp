@@ -1,5 +1,6 @@
 #include "asr.hpp"
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
@@ -15,8 +16,9 @@ Asr asr;
 
 namespace {
 constexpr const char *TAG = "asr";
+constexpr uint32_t kTaskStackBytes = 24 * 1024;  // SDK requires at least 20 KiB
 constexpr size_t kFrameSamples = 320;            // 20 ms at 16 kHz
-constexpr size_t kMaxSegmentSamples = 128000;    // LingASR 8 s input limit
+constexpr size_t kMaxSegmentSamples = LINGASR_MAX_SAMPLES;
 constexpr size_t kMinCutFrames = 360;            // 7.2 s: search start
 constexpr size_t kMaxCutFrames = kMaxSegmentSamples / kFrameSamples;  // 400 (8.0 s)
 constexpr size_t kMinSamples = kAudioSampleRate / 10;  // 0.1 s
@@ -77,7 +79,13 @@ const char *transcribe_error(lingasr_status_t st) {
 bool Asr::init() {
     sem_ = xSemaphoreCreateBinary();
     if (!sem_) return false;
-    if (xTaskCreatePinnedToCore(run, "asr", 32768, this, 5, nullptr, 1) != pdPASS) {
+    // A failed boot allocation can be retried by the worker after startup.
+    ensure_engine();
+    if (xTaskCreatePinnedToCore(run, "asr", kTaskStackBytes, this, 5, nullptr, 1) != pdPASS) {
+        if (engine_) {
+            lingasr_destroy(engine_);
+            engine_ = nullptr;
+        }
         vSemaphoreDelete(sem_);
         sem_ = nullptr;
         return false;
@@ -124,14 +132,18 @@ AsrStatus Asr::status() {
     return st_;
 }
 
-bool Asr::ensure_engine() {
-    if (engine_) return true;
+lingasr_status_t Asr::ensure_engine() {
+    if (engine_) return LINGASR_OK;
+    constexpr uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    constexpr uint32_t psram = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    ESP_LOGI(TAG, "before create (free/largest): internal=%zu/%zu PSRAM=%zu/%zu",
+             heap_caps_get_free_size(internal), heap_caps_get_largest_free_block(internal),
+             heap_caps_get_free_size(psram), heap_caps_get_largest_free_block(psram));
     lingasr_engine_t *engine = nullptr;
-    const lingasr_status_t st = lingasr_create(nullptr, &engine);
+    const auto st = lingasr_create_ex(nullptr, LINGASR_SINGLE_CORE, &engine);
     if (st != LINGASR_OK) {
-        engine_error_ = static_cast<int>(st);
-        ESP_LOGE(TAG, "lingasr_create failed: %d", engine_error_);
-        return false;
+        ESP_LOGE(TAG, "lingasr_create_ex failed: %d", static_cast<int>(st));
+        return st;
     }
     engine_ = engine;
     lingasr_memory_t mem{};
@@ -142,7 +154,7 @@ bool Asr::ensure_engine() {
                  static_cast<unsigned>(mem.decoder_bytes),
                  static_cast<unsigned>(mem.pcm_bytes));
     }
-    return true;
+    return LINGASR_OK;
 }
 
 void Asr::publish_done(uint32_t id, const std::string &text) {
@@ -174,17 +186,28 @@ void Asr::process(uint32_t id, const std::shared_ptr<Recording> &rec) {
         publish_error(id, "录音太短，请长按并说话");
         return;
     }
-    if (!ensure_engine()) {
+    const auto init_status = ensure_engine();
+    if (init_status != LINGASR_OK) {
         char buf[96];
-        if (engine_error_ == LINGASR_NO_MEMORY) {
+        if (init_status == LINGASR_NO_MEMORY) {
             std::snprintf(buf, sizeof(buf), "语音引擎内存不足，无法识别");
-        } else if (engine_error_ == LINGASR_MODEL_MISMATCH) {
+        } else if (init_status == LINGASR_MODEL_MISMATCH) {
             std::snprintf(buf, sizeof(buf), "语音模型与引擎版本不匹配");
         } else {
-            std::snprintf(buf, sizeof(buf), "语音引擎初始化失败（错误码 %d）", engine_error_);
+            std::snprintf(buf, sizeof(buf), "语音引擎初始化失败（错误码 %d）", static_cast<int>(init_status));
         }
         publish_error(id, buf);
         return;
+    }
+    if (requested_job_.load() != id) return;
+    // Only add the optional core-0 worker after the display and audio are live.
+    // The SDK keeps the single-core engine usable if the switch fails.
+    if (!tried_dual_core_) {
+        tried_dual_core_ = true;
+        const auto status = lingasr_set_execution(engine_, LINGASR_DUAL_CORE);
+        if (status != LINGASR_OK) {
+            ESP_LOGW(TAG, "dual core unavailable (%d), using single core", static_cast<int>(status));
+        }
     }
 
     const std::vector<Segment> segments = plan_segments(rec);
