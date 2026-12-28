@@ -16,4 +16,8 @@ python -m esptool --chip esp32s3 --port PORT --baud 460800 write_flash 0x0 esp32
 
 仅通过 [GitHub Actions](https://github.com/icenfn/esp32-touch-asr/actions) 构建（ESP-IDF 5.5.6）。本地只运行 `python3 tools/check_project.py`。触摸、录音、断电保存、刷新速度和功耗需实机验收。
 
+## 项目约定
+
+发布验收以 GitHub Actions 的构建校验和 Release 元数据为准，不重复下载发布镜像。
+
 应用代码 [MIT](LICENSE)。LingASR Preview 0.2.0-preview.1 核心资源非开源，免费使用范围及商业授权见[许可](assets/asr/LICENSE.md)。[第三方声明](THIRD_PARTY.md)和许可证随镜像内置于 `notices` 分区（`0xF84000` 起的 ZIP）。
