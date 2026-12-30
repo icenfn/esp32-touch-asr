@@ -24,9 +24,15 @@ struct Settings {
 class SettingsStore {
 public:
     bool init();
+    bool changed() const;
     bool save();
     void sanitize();
     Settings s;
+
+private:
+    // An absent key is equivalent to the defaults. Keep metadata out of the blob.
+    Settings saved_{};
+    bool saved_valid_ = true;
 };
 
 extern SettingsStore settings;

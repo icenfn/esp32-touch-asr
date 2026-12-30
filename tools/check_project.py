@@ -33,8 +33,11 @@ assert parts['notices'] == ('0x50', 0xF84000, 0x20000)
 assert parts['memo'] == ('nvs', 0xFA4000, 0x5C000) and previous_end == FLASH_BYTES
 
 cmake = (root / "main/CMakeLists.txt").read_text()
-for source in re.findall(r'"([^"]+\.(?:cpp|c))"', cmake):
+sources = re.findall(r'"([^"]+\.(?:cpp|c))"', cmake)
+for source in sources:
     assert (root / "main" / source).is_file(), f"missing source {source}"
+for path in (root / 'main').glob('ui*.cpp'):
+    assert sources.count(path.name) == 1, f'{path.name} must appear once in main/CMakeLists.txt'
 
 for doc in ["README.md", "NOTICE", "THIRD_PARTY.md", "THIRD_PARTY_FONTS.md",
             "LICENSE", "assets/asr/LICENSE.md", "assets/asr/licenses/chinese-dictionary-MIT.txt",

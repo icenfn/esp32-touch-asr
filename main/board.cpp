@@ -3,12 +3,15 @@
 #include "bsp/esp-bsp.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_pm.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <ctime>
 #include <sys/time.h>
@@ -30,8 +33,12 @@ constexpr uint8_t kPmuAddr = 0x34;
 constexpr uint8_t kRtcAddr = 0x51;
 constexpr gpio_num_t kVibrationGpio = GPIO_NUM_18;
 constexpr gpio_num_t kBootGpio = GPIO_NUM_0;  // BOOT side button, active low
+constexpr int kBootDebounceMs = 40;
 constexpr int kBootLongPressMs = 500;
 constexpr int kButtonPollMs = 20;
+constexpr int kPwrPollMs = 120;
+constexpr uint8_t kPkeyStatusReg = 0x49;
+constexpr uint8_t kPkeyPress = 0x01;
 
 i2c_master_dev_handle_t s_pmu = nullptr;
 i2c_master_dev_handle_t s_rtc = nullptr;
@@ -39,6 +46,7 @@ bool s_clock_valid = false;
 esp_timer_handle_t s_vib_timer = nullptr;
 ButtonEvents s_btn_events{};
 TaskHandle_t s_btn_task = nullptr;
+std::atomic<bool> s_pwr_wake{false};
 
 bool read_reg(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t *out, size_t n) {
     return dev && i2c_master_transmit_receive(dev, &reg, 1, out, n, 60) == ESP_OK;
@@ -133,7 +141,7 @@ void init() {
     esp_pm_config_t pm{};
     pm.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
     pm.min_freq_mhz = 80;
-    pm.light_sleep_enable = false;  // preserve touch and GPIO0 polling
+    pm.light_sleep_enable = false;  // keep the touch and button wake paths running
     if (esp_pm_configure(&pm) != ESP_OK) ESP_LOGW(TAG, "CPU frequency scaling unavailable");
     setenv("TZ", "CST-8", 1);
     tzset();
@@ -246,57 +254,75 @@ void dispatch(void (*callback)()) {
     bsp_display_unlock();
 }
 
+void IRAM_ATTR boot_edge(void *task) {
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(static_cast<TaskHandle_t>(task), &woken);
+    portYIELD_FROM_ISR(woken);
+}
+
+bool install_boot_interrupt() {
+    // The display/touch driver may already have installed the shared service.
+    esp_err_t err = gpio_install_isr_service(0);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return false;
+    return gpio_set_intr_type(kBootGpio, GPIO_INTR_ANYEDGE) == ESP_OK &&
+           gpio_isr_handler_add(kBootGpio, boot_edge, xTaskGetCurrentTaskHandle()) == ESP_OK;
+}
+
+void poll_pwr_button() {
+    uint8_t status = 0;
+    if (read_reg(s_pmu, kPkeyStatusReg, &status, 1) && (status & kPkeyPress)) {
+        (void)write_reg(s_pmu, kPkeyStatusReg, kPkeyPress);
+        dispatch(s_btn_events.on_pwr_press);
+    }
+}
+
 void button_task(void *) {
-    // raw == true means BOOT is released (GPIO0 high).
-    bool raw_stable = true;
-    bool last_raw = true;
-    int same_count = 0;
+    const bool boot_irq = install_boot_interrupt();
+    if (!boot_irq) ESP_LOGW(TAG, "BOOT interrupt unavailable, using polling");
+
+    bool raw_pressed = false;
     bool boot_pressed = false;
     bool boot_long_fired = false;
-    int held_ms = 0;
-    int pwr_div = 0;
+    int64_t raw_since = 0;
+    int64_t pressed_at = 0;
+    int64_t next_pwr_poll = 0;
 
     while (true) {
-        const bool raw = gpio_get_level(kBootGpio) != 0;
-        if (raw == last_raw) {
-            if (same_count < 4) ++same_count;
-        } else {
-            last_raw = raw;
-            same_count = 0;
+        // Interrupts and display lock contention make iteration counts unreliable.
+        const int64_t now = esp_timer_get_time() / 1000;
+        const bool raw = gpio_get_level(kBootGpio) == 0;
+        if (raw != raw_pressed) {
+            raw_pressed = raw;
+            raw_since = now;
         }
-        // Require ~40 ms of stable level to reject contact bounce.
-        if (same_count >= 2 && raw != raw_stable) {
-            raw_stable = raw;
-            if (!raw_stable) {
-                boot_pressed = true;
+        if (raw_pressed != boot_pressed && now - raw_since >= kBootDebounceMs) {
+            boot_pressed = raw_pressed;
+            if (boot_pressed) {
                 boot_long_fired = false;
-                held_ms = 0;
+                pressed_at = raw_since;
                 dispatch(s_btn_events.on_boot_press);
-            } else if (boot_pressed) {
-                boot_pressed = false;
+            } else {
                 dispatch(s_btn_events.on_boot_release);
             }
         }
-        if (boot_pressed && !boot_long_fired) {
-            held_ms += kButtonPollMs;
-            if (held_ms >= kBootLongPressMs) {
-                boot_long_fired = true;
-                dispatch(s_btn_events.on_boot_long_press);
-            }
+        if (boot_pressed && raw_pressed && !boot_long_fired && now - pressed_at >= kBootLongPressMs) {
+            boot_long_fired = true;
+            dispatch(s_btn_events.on_boot_long_press);
         }
 
-        // PKEY is latched, unlike the GPIO0 level sampled for debounce.
-        if (++pwr_div >= 6) {
-            pwr_div = 0;
-            uint8_t sts = 0;
-            if (read_reg(s_pmu, 0x49, &sts, 1) && (sts & 0x01)) {
-                (void)write_reg(s_pmu, 0x48, 0xFF);
-                (void)write_reg(s_pmu, 0x49, 0xFF);
-                (void)write_reg(s_pmu, 0x4A, 0xFF);
-                dispatch(s_btn_events.on_pwr_press);
+        // Idle BOOT waits for an edge. PKEY is latched and has no wired IRQ.
+        TickType_t wait = portMAX_DELAY;
+        if (s_pwr_wake.load()) {
+            if (now >= next_pwr_poll) {
+                next_pwr_poll = now + kPwrPollMs;
+                poll_pwr_button();
             }
+            wait = pdMS_TO_TICKS(next_pwr_poll - now);
         }
-        vTaskDelay(pdMS_TO_TICKS(kButtonPollMs));
+        if (!boot_irq || raw_pressed || boot_pressed) {
+            wait = std::min<TickType_t>(wait, pdMS_TO_TICKS(kButtonPollMs));
+        }
+        ulTaskNotifyTake(pdTRUE, wait);
     }
 }
 
@@ -312,6 +338,16 @@ void set_button_events(const ButtonEvents &events) {
             ESP_LOGE(TAG, "button task startup failed");
         }
     }
+}
+
+void set_pwr_wake(bool enabled) {
+    if (!s_btn_task || !s_pmu || enabled == s_pwr_wake.load()) return;
+    // Discard presses latched while the screen was on or using touch wake.
+    if (enabled && !write_reg(s_pmu, kPkeyStatusReg, kPkeyPress)) {
+        ESP_LOGW(TAG, "PKEY status clear failed");
+    }
+    s_pwr_wake.store(enabled);
+    xTaskNotifyGive(s_btn_task);
 }
 
 void vibrate(int ms) {

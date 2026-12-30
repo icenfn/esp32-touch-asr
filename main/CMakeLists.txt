@@ -2,6 +2,12 @@ idf_component_register(
     SRCS
         "main.cpp"
         "ui.cpp"
+        "ui_widgets.cpp"
+        "ui_record.cpp"
+        "ui_result.cpp"
+        "ui_settings.cpp"
+        "ui_memos.cpp"
+        "ui_editor.cpp"
         "audio.cpp"
         "asr.cpp"
         "board.cpp"
